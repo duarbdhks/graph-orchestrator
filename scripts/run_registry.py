@@ -24,9 +24,15 @@ def ref_path(root: Path, run_id: str, group: str) -> Path:
     return root / "runs" / group / f"{run_id}.json"
 
 
-def paths(root: Path, groups=("open", "history")):
+def paths(root: Path, groups=("open", "history"), *, missing_ok=False):
     for group in groups:
-        yield from sorted((root / "runs" / group).glob("*.json"))
+        try:
+            listed = sorted((root / "runs" / group).iterdir())
+        except FileNotFoundError:
+            if missing_ok:
+                continue
+            raise
+        yield from (path for path in listed if path.suffix == ".json")
 
 
 def make_ref(run_root: Path, header: dict) -> dict:
