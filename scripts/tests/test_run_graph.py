@@ -255,3 +255,17 @@ class RecoveryTests(RunCase):
         self.assertEqual(self.snapshot(), before)
         amended = step(self.root, request)
         self.assertEqual({j["items"][0]["item_id"] for j in amended["dispatch"]}, {"a", "b"})
+
+    def test_uncertain_close_preserves_recorded_failure(self):
+        self.initialize(plan(node("a")))
+        job, = self.tick()["dispatch"]
+        write_item(job["items"][0])
+        self.tick(event(job, "spawned", agent_id="A"), event(job, "complete", agent_id="A", error="host failed"))
+        self.assertEqual(self.snapshot().items["a"]["error"], "host failed")
+        state = self.tick(event(job, "uncertain", error="close response lost"))
+        self.assertEqual(state["close"], {})
+        self.assertIn(job["reservation_id"], state["reconcile"])
+        state = self.tick(event(job, "reconcile", outcome="stopped", agent_id="A",
+                                evidence="observed closure", closed=True))
+        self.assertEqual(state["lifecycle"], "failed")
+        self.assertEqual(self.snapshot().items["a"]["error"], "host failed")

@@ -391,6 +391,12 @@ def revise(root: Path, snap: Snapshot, event: dict) -> bool:
     return True
 
 
+def awaiting_reconciliation(reservation: dict) -> bool:
+    return reservation["state"] == "uncertain" or (
+        reservation["state"] == "finished" and reservation.get("error") is not None
+    )
+
+
 def reconcile(root: Path, snap: Snapshot, nodes: dict, event: dict) -> bool:
     header, _, rows = snap
     rid = identifier(event.get("reservation_id"), "reservation ID")
@@ -398,12 +404,25 @@ def reconcile(root: Path, snap: Snapshot, nodes: dict, event: dict) -> bool:
     if reservation is None:
         return False
     identifier(event.get("evidence"), "host observation")
-    if reservation["state"] not in ("uncertain", "prepared"):
+    if reservation["state"] != "prepared" and not awaiting_reconciliation(reservation):
         raise ValueError("reservation is not awaiting reconciliation")
     outcome = event.get("outcome")
     child = event.get("agent_id")
     if reservation["agent_id"] is not None and child != reservation["agent_id"]:
         raise ValueError("host observation does not match the agent")
+    if reservation["state"] == "finished":
+        if outcome != "stopped":
+            raise ValueError("finished attempt needs a stopped observation")
+        changed = False
+        if event.get("closed") is True and reservation["slot"]:
+            reservation["slot"] = False
+            changed = True
+        if event.get("effects_verified") is True and reservation["claims"]:
+            reservation["claims"] = []
+            changed = True
+        if not (reservation["slot"] or reservation["claims"]):
+            del header["reservations"][rid]
+        return changed
     if outcome == "not_started":
         if reservation["agent_id"] is not None or child is not None:
             raise ValueError("an accepted child needs a stopped observation")
@@ -518,9 +537,9 @@ def fold_event(root: Path, snap: Snapshot, nodes: dict, event: dict) -> bool:
         del header["reservations"][rid]
     elif event_type == "uncertain":
         reason = identifier(event.get("error"), "uncertainty reason")
-        if state == "uncertain" and reservation.get("error") == reason:
+        if awaiting_reconciliation(reservation) and reservation.get("error") == reason:
             return False
-        reservation.update(state="uncertain", error=reason)
+        reservation.update(state="finished" if state == "finished" else "uncertain", error=reason)
     elif event_type == "complete":
         if state == "finished":
             return False
@@ -746,8 +765,9 @@ def step(root: Path, request: dict) -> dict:
     return {
         **receipt(root, header), "dispatch": dispatches, "waiting": {**waiting, **blocked},
         "wait_ids": [entry["agent_id"] for entry in active.values() if entry["state"] == "attached"],
-        "close": {rid: entry["agent_id"] for rid, entry in active.items() if entry["state"] == "finished" and entry["slot"]},
-        "reconcile": {rid: entry["error"] for rid, entry in active.items() if entry["state"] == "uncertain"},
+        "close": {rid: entry["agent_id"] for rid, entry in active.items()
+                  if entry["state"] == "finished" and entry["slot"] and not awaiting_reconciliation(entry)},
+        "reconcile": {rid: entry["error"] for rid, entry in active.items() if awaiting_reconciliation(entry)},
     }
 
 
