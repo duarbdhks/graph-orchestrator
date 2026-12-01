@@ -372,12 +372,17 @@ def _normalize_v2(plan: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"duplicate gate: {kind} before {before}")
         gates[kind, before] = {"type": kind, "before": before}
 
-    return {
+    result = {
         "schema_version": 2,
         "nodes": list(nodes.values()),
         "gates": list(gates.values()),
         "constraints": list(constraints.values()),
     }
+    if "goal" in plan:
+        if not isinstance(plan["goal"], str) or not plan["goal"].strip():
+            raise ValueError("goal must be non-blank text")
+        result["goal"] = plan["goal"].strip()
+    return result
 
 
 def _import_v1(plan: dict[str, Any], item_ids: Any) -> dict[str, Any]:
@@ -435,7 +440,7 @@ def _import_v1(plan: dict[str, Any], item_ids: Any) -> dict[str, Any]:
             for item_id in concrete_ids[group]
         )
 
-    return {
+    result = {
         "nodes": items,
         "gates": [
             {"type": gate["type"], "before": item_id}
@@ -444,6 +449,9 @@ def _import_v1(plan: dict[str, Any], item_ids: Any) -> dict[str, Any]:
         ],
         "constraints": plan.get("constraints") or [],
     }
+    if isinstance(plan.get("goal"), str) and plan["goal"].strip():
+        result["goal"] = plan["goal"]
+    return result
 
 
 def normalize_plan(data: Any, item_ids: Any = None) -> dict[str, Any]:

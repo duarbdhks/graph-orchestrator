@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>작업 현황</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #edf2f7;
+      --surface: #fff;
+      --ink: #172b3d;
+      --muted: #4b5d70;
+      --blue: #285a86;
+      --green: #28614f;
+      --amber: #824a17;
+      --line: #d7e1eb;
+      --track: #e2eaf2;
+      --edge: #647c93;
+      --motion: 160ms;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--page);
+      font-family: "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+      line-height: 1.5;
+      word-break: keep-all;
+      overflow-wrap: anywhere;
+    }
+
+    .dashboard {
+      display: grid;
+      grid-template-columns: minmax(15rem, 18rem) minmax(0, 1fr);
+      min-block-size: 100vh;
+    }
+
+    .sidebar {
+      min-inline-size: 0;
+      padding: clamp(1rem, 2vw, 1.5rem);
+      border-inline-end: 1px solid var(--line);
+      background: #f8fafc;
+    }
+
+    .sidebar h1 {
+      margin: 0 0 1.5rem;
+      font-size: 1.375rem;
+      letter-spacing: -.025em;
+    }
+
+    #projects {
+      max-block-size: max(8rem, calc(100svh - 7rem));
+      overflow-y: auto;
+      scrollbar-gutter: stable;
+    }
+
+    .project + .project {
+      margin-block-start: 1rem;
+      padding-block-start: 1rem;
+      border-block-start: 1px solid var(--line);
+    }
+
+    .project-name {
+      margin: 0 .875rem .375rem;
+      color: var(--muted);
+      font-size: .875rem;
+      font-weight: 700;
+    }
+
+    .run-card {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: .35rem;
+      inline-size: 100%;
+      padding: .625rem .6875rem;
+      border: 1px solid transparent;
+      border-inline-start-width: 3px;
+      border-radius: .5rem;
+      color: var(--ink);
+      background: transparent;
+      font: inherit;
+      text-align: start;
+      cursor: pointer;
+    }
+
+    .run-card + .run-card {
+      margin-block-start: .25rem;
+    }
+
+    .run-card:hover {
+      background: #eaf0f6;
+    }
+
+    .run-card[aria-current]:not([aria-current="false"], [aria-current=""]) {
+      border-color: #b4c8dc;
+      border-inline-start-color: var(--blue);
+      background: #edf4fb;
+    }
+
+    .run-card:focus-visible,
+    #graph-viewport:focus-visible {
+      outline: 2px solid var(--blue);
+      outline-offset: -2px;
+    }
+
+    .run-card-reason,
+    .task-title,
+    .task-reason {
+      display: -webkit-box;
+      overflow: hidden;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+
+    .run-title {
+      font-size: .9375rem;
+      font-weight: 700;
+    }
+
+    .run-count,
+    #run-count {
+      color: var(--state-ink, var(--muted));
+      font-size: .8125rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #run-count {
+      white-space: nowrap;
+    }
+
+    .progress-track,
+    #run-progress {
+      block-size: .375rem;
+      overflow: hidden;
+      border: 0;
+      border-radius: 999px;
+      background: var(--track);
+    }
+
+    .progress-fill {
+      display: block;
+      width: 0;
+      height: 100%;
+      border-radius: inherit;
+      background: var(--blue);
+      transition: width var(--motion) ease;
+    }
+
+    .run-card-reason,
+    .task-reason {
+      color: var(--amber);
+      font-size: .8125rem;
+    }
+
+    :is(.run-card-reason, #run-reason, .task-reason):empty {
+      display: none;
+    }
+
+    main {
+      min-inline-size: 0;
+      padding: clamp(1rem, 3vw, 2.5rem);
+    }
+
+    #notice {
+      position: fixed;
+      z-index: 2;
+      inset-block-end: 1rem;
+      inset-inline-end: 1rem;
+      max-inline-size: min(22rem, calc(100% - 2rem));
+      margin: 0;
+      padding: .625rem .875rem;
+      border-inline-start: 2px solid var(--amber);
+      border-radius: .25rem;
+      color: var(--amber);
+      background: #fff2df;
+    }
+
+    #empty {
+      margin: 0;
+      color: var(--muted);
+    }
+
+    #notice:not([hidden]) + #empty {
+      display: none;
+    }
+
+    .run-summary {
+      margin-block-end: .875rem;
+    }
+
+    .run-heading {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: .25rem .875rem;
+    }
+
+    #run-title {
+      max-inline-size: 100%;
+      margin: 0;
+      font-size: clamp(1.5rem, 2.6vw, 2.125rem);
+      line-height: 1.25;
+      letter-spacing: -.03em;
+    }
+
+    [data-state="running"] {
+      --state-ink: var(--blue);
+    }
+
+    [data-state="done"] {
+      --state-ink: var(--green);
+    }
+
+    [data-state="failed"] {
+      --state-ink: var(--amber);
+    }
+
+    [data-state="waiting"],
+    [data-state="unknown"] {
+      --state-ink: var(--muted);
+    }
+
+    #run-state,
+    .task-state {
+      margin: 0;
+      color: var(--state-ink, var(--muted));
+      font-weight: 700;
+      transition: color var(--motion) ease;
+    }
+
+    #run-state {
+      min-inline-size: 4em;
+      font-size: .875rem;
+      white-space: nowrap;
+    }
+
+    .run-progress {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: .75rem;
+      max-inline-size: 32rem;
+      margin-block-start: .625rem;
+    }
+
+    #run-progress {
+      inline-size: 100%;
+      appearance: none;
+      color: var(--blue);
+    }
+
+    #run-progress::-webkit-progress-bar {
+      background: var(--track);
+    }
+
+    #run-progress::-webkit-progress-value {
+      border-radius: 999px;
+      background: var(--blue);
+      transition: width var(--motion) ease;
+    }
+
+    #run-progress::-moz-progress-bar {
+      border-radius: 999px;
+      background: var(--blue);
+    }
+
+    .reason-slot {
+      block-size: 2.5rem;
+      margin-block-start: .5rem;
+    }
+
+    #run-reason {
+      max-inline-size: 65ch;
+      margin: 0;
+      padding-inline-start: .625rem;
+      border-inline-start: 2px solid var(--amber);
+      color: var(--amber);
+      font-size: .875rem;
+      line-height: 1.35;
+      display: -webkit-box;
+      overflow: hidden;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+
+    .graph-panel {
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: .875rem;
+      background: var(--surface);
+    }
+
+    .graph-panel:has(> #graph-viewport[hidden]) {
+      display: none;
+    }
+
+    #graph-title {
+      margin: 0;
+      padding: .8125rem 1rem;
+      border-block-end: 1px solid var(--line);
+      font-size: .9375rem;
+    }
+
+    #graph-viewport {
+      --grid-line: #e7edf3;
+      block-size: clamp(22rem, 65svh, 56rem);
+      overflow: auto;
+      scrollbar-gutter: stable;
+      background-color: #f5f8fb;
+      background-image:
+        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+      background-size: 24px 24px;
+      background-attachment: local;
+    }
+
+    #graph-board {
+      position: relative;
+    }
+
+    #graph-edges,
+    #graph-nodes {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    #graph-edges {
+      color: var(--edge);
+      pointer-events: none;
+    }
+
+    .graph-edge {
+      fill: none;
+      stroke: var(--edge);
+      stroke-width: 1.65;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      transition: stroke var(--motion) ease;
+    }
+
+    .graph-edge.is-done {
+      stroke: #50776b;
+    }
+
+    .graph-edge.is-blocked {
+      stroke: #9a632b;
+      stroke-dasharray: 5 4;
+    }
+
+    .task-node {
+      position: absolute;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-content: start;
+      align-items: start;
+      gap: 4px 8px;
+      width: 220px;
+      height: 98px;
+      padding: 8px 10px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-inline-start: 3px solid var(--state-ink, var(--edge));
+      border-radius: .5rem;
+      background: var(--surface);
+      box-shadow: 0 1px 2px rgb(23 43 61 / .08);
+      transition: border-inline-start-color var(--motion) ease;
+    }
+
+    .task-title {
+      grid-area: 1 / 1;
+      margin: 0;
+      font-size: .875rem;
+      font-weight: 700;
+      line-height: 1.35;
+    }
+
+    .task-state,
+    .task-reason {
+      font-size: .8125rem;
+      line-height: 1.35;
+    }
+
+    .task-state {
+      grid-area: 1 / 2;
+      max-inline-size: 5rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .task-reason {
+      grid-area: 2 / 1 / auto / -1;
+      margin: 0;
+    }
+
+    @media (max-width: 46rem) {
+      .dashboard {
+        grid-template-columns: minmax(0, 1fr);
+        align-content: start;
+      }
+
+      .sidebar {
+        border-inline-end: 0;
+        border-block-end: 1px solid var(--line);
+      }
+
+      .sidebar h1 {
+        margin-block-end: 1rem;
+      }
+
+      #projects {
+        block-size: min(34svh, 15rem);
+      }
+
+      #graph-viewport {
+        block-size: clamp(18rem, 56svh, 34rem);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      :root {
+        --motion: 0ms;
+      }
+    }
+  </style>
+  <script src="dashboard.js" defer></script>
+</head>
+<body>
+  <div class="dashboard">
+    <aside class="sidebar" aria-labelledby="project-heading">
+      <h1 id="project-heading">프로젝트</h1>
+      <div id="projects"></div>
+    </aside>
+
+    <main>
+      <p id="notice" role="alert" hidden>실행 데이터를 읽지 못했습니다.</p>
+      <p id="empty">표시할 실행이 없습니다.</p>
+
+      <section id="workspace" aria-labelledby="run-title" hidden>
+        <header class="run-summary">
+          <div class="run-heading">
+            <h2 id="run-title"></h2>
+            <p id="run-state" data-state="unknown"></p>
+          </div>
+          <div class="run-progress">
+            <progress id="run-progress" aria-label="작업 완료 진행률" max="1" value="0"></progress>
+            <span id="run-count"></span>
+          </div>
+          <div class="reason-slot"><p id="run-reason" hidden></p></div>
+        </header>
+
+        <section class="graph-panel">
+          <h3 id="graph-title">작업 흐름</h3>
+          <div id="graph-viewport" role="region" aria-labelledby="graph-title" tabindex="0">
+            <div id="graph-board">
+              <svg id="graph-edges" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+                    <path d="M 1 1 L 9 5 L 1 9 Z" fill="currentColor"></path>
+                  </marker>
+                </defs>
+              </svg>
+              <div id="graph-nodes"></div>
+            </div>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

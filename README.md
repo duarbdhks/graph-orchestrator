@@ -74,6 +74,20 @@ The scripts validate plans and item results. The [JSON plan schema](references/p
 
 On Codex, graph tiers stay in the plan. Subagents spawn as `default` with an explicit model and effort. See the [Codex spawn mapping](references/codex-spawn.md).
 
+## View a run
+
+Pass a run directory created by `scripts/run_graph.py init` to see its progress, blockers, and dependency graph in Chrome.
+
+```bash
+python3 scripts/view_run.py /path/to/run --once
+python3 scripts/view_run.py /path/to/run --watch
+```
+
+Open the printed HTML file in Chrome. `--once` writes a snapshot. Keep
+`--watch` running in the foreground for live updates and press Ctrl+C to
+stop it. The browser reads a local display file while the publisher reads
+the original Plan and Ledger. The viewer does not write to either source.
+
 ## Repo structure
 
 ```
