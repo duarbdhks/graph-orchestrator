@@ -7,12 +7,12 @@
   <style>
     :root {
       color-scheme: light;
-      --page: #f5f7fa;
-      --surface: #fff;
-      --board: #f8fafc;
+      --page: #e9eef3;
+      --surface: #f3f5f8;
+      --board: #eaf0f5;
       --ink: #19283c;
       --muted: #4c6178;
-      --line: #d7e1eb;
+      --line: #cbd7e3;
       --edge: #687e99;
       --blue: #195fa3;
       --green: #176449;
@@ -20,7 +20,7 @@
       --red: #9f2831;
       --violet: #5c438c;
       --tone-ink: var(--muted);
-      --tone-soft: #f0f3f7;
+      --tone-soft: #e8edf3;
       --motion: 140ms;
     }
 
@@ -38,7 +38,7 @@
 
     button { font: inherit; cursor: pointer; }
     button:disabled { color: var(--muted); opacity: .55; cursor: default; }
-    :is(button, #graph-viewport):focus-visible {
+    :is(button, a, #graph-viewport):focus-visible {
       outline: 2px solid var(--blue);
       outline-offset: 2px;
     }
@@ -159,12 +159,12 @@
       line-height: 1.25;
     }
 
-    [data-state="running"] { --tone-ink: var(--blue); --tone-soft: #eaf3fc; }
-    [data-state="assigned"] { --tone-ink: #235b66; --tone-soft: #edf6f7; }
-    [data-state="done"] { --tone-ink: var(--green); --tone-soft: #eff8f3; }
-    [data-state="blocked"] { --tone-ink: var(--amber); --tone-soft: #fff5e5; }
-    [data-state="failed"] { --tone-ink: var(--red); --tone-soft: #fceff0; }
-    [data-state="unknown"] { --tone-ink: var(--violet); --tone-soft: #f4effa; }
+    [data-state="running"] { --tone-ink: var(--blue); --tone-soft: #e3eef9; }
+    [data-state="assigned"] { --tone-ink: #235b66; --tone-soft: #e5eff1; }
+    [data-state="done"] { --tone-ink: var(--green); --tone-soft: #e6f2eb; }
+    [data-state="blocked"] { --tone-ink: var(--amber); --tone-soft: #f6ecd9; }
+    [data-state="failed"] { --tone-ink: var(--red); --tone-soft: #f6e6e9; }
+    [data-state="unknown"] { --tone-ink: var(--violet); --tone-soft: #eee7f6; }
 
     #run-state, .task-state {
       color: var(--tone-ink);
@@ -378,7 +378,38 @@
     #task-detail-title { margin: .125rem 0; font-size: 1rem; }
     #task-detail p { margin: .25rem 0 0; font-size: .875rem; }
     #task-detail-reason { color: var(--tone-ink); }
-    #task-detail-parents { color: var(--muted); }
+    #task-detail-parents, #task-detail-results { color: var(--muted); }
+    .task-links { display: inline-flex; flex-wrap: wrap; gap: 0 .75rem; vertical-align: top; }
+    .detail-link {
+      padding: .125rem .0625rem;
+      border: 0;
+      color: var(--blue);
+      background: transparent;
+      font: inherit;
+      text-align: start;
+      text-decoration: underline;
+      text-underline-offset: .16em;
+    }
+    .detail-link:hover { text-decoration-thickness: 2px; }
+
+    #task-preview {
+      position: fixed;
+      z-index: 3;
+      display: grid;
+      gap: .25rem;
+      inline-size: max-content;
+      max-inline-size: min(25rem, calc(100vw - 1.25rem));
+      max-block-size: calc(100vh - 1.25rem);
+      overflow: auto;
+      padding: .625rem .75rem;
+      border: 1px solid var(--line);
+      border-radius: .375rem;
+      background: var(--surface);
+      box-shadow: 0 4px 16px rgb(25 40 60 / .13);
+      font-size: .875rem;
+      line-height: 1.4;
+    }
+    #task-preview-reason { color: var(--tone-ink); }
 
     @media (max-width: 46rem) {
       .dashboard { grid-template-columns: minmax(0, 1fr); align-content: start; }
@@ -388,6 +419,7 @@
       #run-breakdown { grid-column: 1 / -1; }
       #graph-viewport { block-size: clamp(16rem, 54svh, 30rem); }
       .task-list-row { grid-template-columns: minmax(0, 1fr); }
+      .detail-link { display: inline-flex; align-items: center; min-block-size: 44px; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -457,12 +489,20 @@
             <h4 id="task-detail-title"></h4>
             <p id="task-detail-reason"></p>
             <p id="task-detail-parents">
-              <strong>선행 작업</strong> <span id="task-detail-parent-names"></span>
+              <strong>선행 작업</strong> <span id="task-detail-parent-names" class="task-links"></span>
+            </p>
+            <p id="task-detail-results" hidden>
+              <strong>결과</strong> <span id="task-detail-result-links" class="task-links"></span>
             </p>
           </section>
         </section>
       </section>
     </main>
+  </div>
+  <div id="task-preview" role="tooltip" hidden>
+    <strong id="task-preview-title"></strong>
+    <span id="task-preview-state" class="task-state"></span>
+    <span id="task-preview-reason"></span>
   </div>
 </body>
 </html>

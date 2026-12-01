@@ -15,7 +15,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 
 from graph_contract import normalize_plan
-from run_graph import initialize, load_snapshot, step
+from run_graph import initialize, load_snapshot, read_artifact, step
 from view_run import RegistryDashboard, observe, publish
 
 
@@ -61,13 +61,54 @@ class DashboardTests(unittest.TestCase):
         Path(item["artifact_ref"]).write_text(json.dumps({"item_id": "group-key", "status": "ok",
             "findings": [], "evidence": [], "confidence": "high", "errors": []}), encoding="utf-8")
         next_job, = self.tick({"type": "complete", "reservation_id": job["reservation_id"]})["dispatch"]
+        observed_at = load_snapshot(self.run).header["observed_at"]
+        with patch("view_run.time.time", return_value=observed_at + 60):
+            prepared = observe(self.run).view
+        self.assertEqual((prepared["nodes"][1]["state"], prepared["nodes"][1]["reason"]), ("waiting", ""))
         self.tick({"type": "spawned", "reservation_id": next_job["reservation_id"], "agent_id": "private-child"})
         ledger = (self.run / "ledger.jsonl").read_bytes()
         current = observe(self.run, initial)
         self.assertEqual((current.view["done"], current.view["state"]), (1, "running"))
         self.assertEqual(current.view["nodes"][1]["state"], "running")
         self.assertNotIn("private-child", json.dumps(current.view))
+        with patch("view_run.time.time", return_value=current.snapshot.header["observed_at"] + 61):
+            stale = observe(self.run, current).view
+        self.assertEqual([node["state"] for node in stale["nodes"]], ["done", "unknown"])
+        self.assertEqual(stale["reason"], "최근 1분 동안 새 진행 기록이 없습니다.")
+        self.assertEqual(stale["reason"], stale["nodes"][1]["reason"])
         self.assertEqual((self.run / "ledger.jsonl").read_bytes(), ledger)
+
+    def test_stale_or_missing_progress_does_not_invent_an_outcome(self):
+        job, = self.tick()["dispatch"]
+        snapshot = load_snapshot(self.run)
+        observed_at = snapshot.header["observed_at"]
+        with patch("view_run.time.time", return_value=observed_at + 59):
+            fresh = observe(self.run)
+        self.assertEqual(fresh.view["state"], "assigned")
+
+        with patch("view_run.time.time", return_value=observed_at + 60):
+            reports = [(observe(self.run, fresh).view, "최근 1분 동안 새 진행 기록이 없습니다.")]
+            with patch("view_run.load_snapshot", return_value=snapshot):
+                for observation in (None, "invalid", float("inf"), observed_at + 61):
+                    with patch.dict(snapshot.header, observed_at=observation):
+                        reports.append((observe(self.run).view, "작업의 진행 기록을 확인할 수 없습니다."))
+        for report, reason in reports:
+            task = report["nodes"][0]
+            self.assertEqual((report["state"], task["state"]), ("unknown", "unknown"))
+            self.assertEqual((report["reason"], task["reason"]), (reason, reason))
+
+        self.tick({"type": "complete", "reservation_id": job["reservation_id"], "error": "worker failed"})
+        with patch("view_run.time.time", return_value=observed_at + 61):
+            failed = observe(self.run).view
+        self.assertEqual((failed["state"], failed["nodes"][0]["state"]), ("failed", "failed"))
+
+    def test_uncertain_reservation_explains_what_needs_confirmation(self):
+        job, = self.tick()["dispatch"]
+        self.tick({"type": "uncertain", "reservation_id": job["reservation_id"], "error": "private detail"})
+        report = observe(self.run).view
+        self.assertEqual(report["state"], "unknown")
+        self.assertEqual(report["reason"], "배정된 작업의 시작 또는 종료 여부를 확인해야 합니다.")
+        self.assertEqual(report["reason"], report["nodes"][0]["reason"])
 
     def test_unreadable_run_keeps_names_and_marks_unknown(self):
         previous = observe(self.run)
@@ -75,21 +116,68 @@ class DashboardTests(unittest.TestCase):
         report = observe(self.run, previous).view
         self.assertEqual((report["id"], report["title"], report["state"]),
                          (previous.view["id"], "교재 구성 점검", "unknown"))
-        self.assertTrue(all(node["state"] == "unknown" for node in report["nodes"]))
+        self.assertEqual(report["reason"], "실행 기록을 읽을 수 없어 작업 상태를 확인할 수 없습니다.")
+        self.assertTrue(all((node["state"], node["reason"]) == ("unknown", report["reason"])
+                            for node in report["nodes"]))
 
     def test_periodic_refresh_checks_result_with_unchanged_ledger(self):
         job, = self.tick()["dispatch"]
         output = Path(job["items"][0]["artifact_ref"])
         output.write_text(json.dumps({"item_id": "group-key", "status": "ok", "findings": [],
-                                      "evidence": [], "confidence": "high", "errors": []}), encoding="utf-8")
+                                      "evidence": [{"source": "https://github.com/octo/repo/pull/123", "claim": "PR"}],
+                                      "confidence": "high", "errors": []}), encoding="utf-8")
         self.tick({"type": "complete", "reservation_id": job["reservation_id"]})
         previous = observe(self.run)
         self.assertEqual(previous.view["nodes"][0]["state"], "done")
-        output.unlink()
+        self.assertIn("links", previous.view["nodes"][0])
         with patch("view_run.time.time", return_value=previous.refresh_at + 1):
             with patch("view_run.load_snapshot", side_effect=AssertionError("unchanged plan and ledger")):
-                report = observe(self.run, previous).view
-        self.assertEqual(report["nodes"][0]["state"], "unknown")
+                output.write_text("{}", encoding="utf-8")
+                changed = observe(self.run, previous).view
+                output.unlink()
+                missing = observe(self.run, previous).view
+        for report in (changed, missing):
+            task = report["nodes"][0]
+            self.assertEqual((report["state"], task["state"]), ("unknown", "unknown"))
+            self.assertEqual(report["reason"], "완료 결과를 읽을 수 없거나 기존 기록과 일치하지 않습니다.")
+            self.assertEqual(report["reason"], task["reason"])
+            self.assertNotIn("links", task)
+
+    def test_verified_result_links_use_only_allowlisted_ledger_evidence(self):
+        pr = "https://github.com/Octo/graph.repo/pull/123"
+        ci = "https://github.com/Octo/graph.repo/actions/runs/456"
+        next_pr = "https://github.com/octo/graph.repo/pull/124"
+        refs = [
+            "src/private.py:17", "PR #123", "javascript:alert(1)",
+            "http://github.com/octo/graph.repo/pull/123",
+            "https://github.com.example.com/octo/graph.repo/pull/123",
+            "https://github.com:443/octo/graph.repo/pull/123",
+            "https://user:secret@github.com/octo/graph.repo/pull/123",
+            "https://github.com/octo/../pull/123", "https://github.com/octo/%2e%2e/pull/123",
+            f"{pr}?token=private", f"{pr}#discussion", f"{pr}/", f"{pr}/files", f"{pr}\n",
+            f"{ci}/attempts/1", "https://github.com/octo/graph.repo/pull/１２３",
+            pr, pr.lower(), ci, "https://github.com/octo/graph.repo/actions/runs/457", next_pr,
+            "https://github.com/octo/graph.repo/pull/125",
+        ]
+        job, = self.tick()["dispatch"]
+        output = Path(job["items"][0]["artifact_ref"])
+        output.write_text(json.dumps({"item_id": "group-key", "status": "ok", "findings": [],
+                                      "evidence": [{"source": ref, "claim": "evidence"} for ref in refs],
+                                      "confidence": "high", "errors": []}), encoding="utf-8")
+        self.tick({"type": "complete", "reservation_id": job["reservation_id"]})
+        with patch("run_graph.read_artifact", wraps=read_artifact) as read:
+            current = observe(self.run)
+        read.assert_called_once()
+        task, waiting = current.view["nodes"]
+        self.assertEqual(task["links"], [
+            {"url": pr, "label": "PR #123"}, {"url": ci, "label": "CI 결과"}, {"url": next_pr, "label": "PR #124"},
+        ])
+        self.assertNotIn("links", waiting)
+
+        (self.run / "ledger.jsonl").unlink()
+        unavailable = observe(self.run, current).view
+        self.assertNotIn("links", unavailable["nodes"][0])
+        self.assertIn("links", task)
 
     def test_publish_copies_assets_and_writes_only_the_derived_snapshot(self):
         output = self.base / "dashboard"

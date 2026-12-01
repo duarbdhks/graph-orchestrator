@@ -8,6 +8,7 @@ from collections import Counter
 import json
 import math
 from pathlib import Path
+import re
 from shutil import copyfile
 import tempfile
 import time
@@ -25,6 +26,9 @@ IDLE_REFRESH_SECONDS = 0.75
 HISTORY_REFRESH_SECONDS = 60
 UNKNOWN = "작업 상태를 확인할 수 없습니다."
 READ_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, OverflowError)
+GITHUB_EVIDENCE = re.compile(
+    r"https://github\.com/[A-Za-z0-9][A-Za-z0-9_-]*/([A-Za-z0-9_.-]+)/(pull|actions/runs)/([1-9][0-9]*)"
+)
 
 
 class Observation(NamedTuple):
@@ -54,6 +58,27 @@ def file_stamp(path: Path | None) -> tuple | None:
     return None
 
 
+def evidence_links(refs) -> list[dict]:
+    if not isinstance(refs, list):
+        return []
+    links = {}
+    has_ci = False
+    for ref in refs:
+        match = GITHUB_EVIDENCE.fullmatch(ref) if isinstance(ref, str) else None
+        if match is None or match[1] in (".", ".."):
+            continue
+        _, kind, number = match.groups()
+        if kind == "actions/runs":
+            if has_ci:
+                continue
+            has_ci = True
+        caption = "CI 결과" if kind == "actions/runs" else f"PR #{number}"
+        links.setdefault(ref.lower(), {"url": ref, "label": caption})
+        if len(links) == 3:
+            break
+    return list(links.values())
+
+
 def project_run(root: Path, snapshot: Snapshot, now: float) -> tuple[dict, float]:
     header, plan, items = snapshot
     nodes = {node["id"]: node for node in plan["nodes"]}
@@ -68,8 +93,10 @@ def project_run(root: Path, snapshot: Snapshot, now: float) -> tuple[dict, float
         ready, waiting, _ = frontier(root, Snapshot(header, plan, rows), nodes)
         ready_ids = {node["id"] for node, _ in ready}
     observation = header.get("observed_at")
-    fresh = (type(observation) in (int, float) and math.isfinite(observation)
-             and 0 <= now - observation < 60)
+    elapsed = now - observation if type(observation) in (int, float) and math.isfinite(observation) else None
+    fresh = elapsed is not None and 0 <= elapsed < 60
+    stale_reason = ("최근 1분 동안 새 진행 기록이 없습니다." if elapsed is not None and elapsed >= 60
+                    else "작업의 진행 기록을 확인할 수 없습니다.")
     levels, tasks = {}, []
     for key in order:
         parents = dependencies(nodes[key])
@@ -77,29 +104,35 @@ def project_run(root: Path, snapshot: Snapshot, now: float) -> tuple[dict, float
         row, reservation = rows[key], reservations.get(key, {})
         state, reason = "waiting", ""
         if reservation and awaiting_reconciliation(reservation):
-            state, reason = "unknown", UNKNOWN
+            state, reason = "unknown", "배정된 작업의 시작 또는 종료 여부를 확인해야 합니다."
         elif row["status"] == "done":
             state = "done" if valid_output(root, row) else "unknown"
             if state == "unknown":
-                reason = "완료 결과를 확인할 수 없습니다."
+                reason = "완료 결과를 읽을 수 없거나 기존 기록과 일치하지 않습니다."
         elif row["status"] == "failed":
             state, reason = "failed", "작업이 실패했습니다."
         elif row["status"] == "blocked":
             reason = "진행에 필요한 조건을 충족하지 못했습니다."
         elif row["status"] == "running" and reservation.get("state") == "attached":
-            state, reason = ("running", "") if fresh else ("unknown", UNKNOWN)
+            state, reason = ("running", "") if fresh else ("unknown", stale_reason)
         elif row["status"] == "running" and reservation.get("executor") == "inline":
-            state, reason = ("assigned", "") if fresh else ("unknown", UNKNOWN)
+            state, reason = ("assigned", "") if fresh else ("unknown", stale_reason)
         elif waiting.get(key, "").startswith("gate:"):
             reason = "검증 또는 승인을 기다리고 있습니다."
         elif key in waiting:
             reason = "선행 작업의 결과를 기다리고 있습니다."
-        tasks.append({"id": key, "title": names[key], "state": state, "reason": reason,
-                      "level": levels[key], "parents": parents})
+        task = {"id": key, "title": names[key], "state": state, "reason": reason,
+                "level": levels[key], "parents": parents}
+        if state == "done":
+            links = evidence_links(row.get("evidence_refs"))
+            if links:
+                task["links"] = links
+        tasks.append(task)
 
     done = sum(task["state"] == "done" for task in tasks)
-    if any(task["state"] == "unknown" for task in tasks):
-        state, reason = "unknown", UNKNOWN
+    unknown_reasons = [task["reason"] for task in tasks if task["state"] == "unknown"]
+    if unknown_reasons:
+        state, reason = "unknown", unknown_reasons[0] if len(unknown_reasons) == 1 else UNKNOWN
     elif lifecycle == "completed":
         state, reason = "done", ""
     elif lifecycle == "failed":
@@ -124,8 +157,11 @@ def project_run(root: Path, snapshot: Snapshot, now: float) -> tuple[dict, float
 def unavailable(root: Path, previous: dict | None, run_id: str | None = None) -> dict:
     base = previous or {"id": run_id or digest(str(root).encode("utf-8")), "projectKey": digest(str(root.parent).encode("utf-8")),
                         "project": project_name(root.parent), "title": "작업 묶음", "done": 0, "total": 0, "nodes": []}
-    return {**base, "state": "unknown", "reason": UNKNOWN,
-            "nodes": [{**node, "state": "unknown", "reason": UNKNOWN} for node in base["nodes"]]}
+    reason = "실행 기록을 읽을 수 없어 작업 상태를 확인할 수 없습니다."
+    tasks = [{**node, "state": "unknown", "reason": reason} for node in base["nodes"]]
+    for task in tasks:
+        task.pop("links", None)
+    return {**base, "state": "unknown", "reason": reason, "nodes": tasks}
 
 
 def observe(root: Path, previous: Observation | None = None, run_id: str | None = None) -> Observation:
