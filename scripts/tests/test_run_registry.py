@@ -44,7 +44,7 @@ class RegistryTests(unittest.TestCase):
         self.base = Path(temp.name).resolve()
         self.registry = self.base / "registry"
         self.registry.mkdir()
-        self.process_options = {"cwd": self.base, "text": True, "env": {**os.environ, "HOME": str(self.base)}}
+        self.process_options = {"cwd": self.base, "text": True}
 
     def limits(self, total, session):
         (self.registry / "limits.json").write_text(json.dumps({"global": total, "session": session}), encoding="utf-8")
@@ -190,6 +190,22 @@ class RegistryTests(unittest.TestCase):
         self.assertIn("shared registry unresolved", waiting["waiting"]["waiting"])
         moved.rename(ledger)
         self.dispatched(self.step(waiting), "waiting")
+
+    def test_unlistable_open_registry_blocks_admission(self):
+        self.limits(1, 1)
+        self.dispatched(self.step(self.init("holder")), "holder")
+        waiter = self.init("waiter")
+        directory = self.registry / "runs" / "open"
+        original = directory.stat().st_mode & 0o777
+        try:
+            directory.chmod(0o300)
+            if os.access(directory, os.R_OK):
+                self.skipTest("test process can read this directory without read permission")
+            result = self.step(waiter)
+            self.assertEqual(result["dispatch"], [])
+            self.assertIn("shared registry unresolved", result["waiting"]["waiter"])
+        finally:
+            directory.chmod(original)
 
     def test_paused_run_moves_to_history_and_resumes_with_verified_output(self):
         state = self.step(self.init(

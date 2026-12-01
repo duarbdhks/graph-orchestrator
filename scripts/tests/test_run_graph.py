@@ -148,6 +148,29 @@ class DispatchTests(RunCase):
         self.assertEqual(self.tick(event(a, "complete"))["lifecycle"], "failed")
         self.assertIsNone(self.snapshot().items["a"]["output_ref"])
 
+    def test_declared_directory_write_lock_covers_child_paths(self):
+        self.initialize(plan(node("a", writes=["src/a"]), node("b", writes=["src/b"]),
+                             constraints=[{"type": "write_lock", "resource": "src", "limit": 1}]))
+        state = self.tick()
+        job, = state["dispatch"]
+        self.assertEqual(job["items"][0]["item_id"], "a")
+        self.assertEqual(state["waiting"]["b"], "path held by a")
+
+    def test_legacy_export_does_not_publish_a_replaced_result(self):
+        self.initialize(plan(node("a", executor="inline")))
+        job, = self.tick()["dispatch"]
+        item, = job["items"]
+        write_item(item)
+        self.tick(event(job, "complete"))
+        self.assertEqual(self.cli("export-ledger", self.root)["status"], "done")
+        output = Path(item["artifact_ref"])
+        output.write_text(output.read_text() + " ")
+        ledger = (self.root / "ledger.jsonl").read_bytes()
+        row = self.cli("export-ledger", self.root)
+        self.assertEqual(row["status"], "failed")
+        self.assertIsNone(row["output_ref"])
+        self.assertEqual((self.root / "ledger.jsonl").read_bytes(), ledger)
+
 
 class RecoveryTests(RunCase):
     def finish_inline(self, job):
@@ -232,3 +255,17 @@ class RecoveryTests(RunCase):
         self.assertEqual(self.snapshot(), before)
         amended = step(self.root, request)
         self.assertEqual({j["items"][0]["item_id"] for j in amended["dispatch"]}, {"a", "b"})
+
+    def test_uncertain_close_preserves_recorded_failure(self):
+        self.initialize(plan(node("a")))
+        job, = self.tick()["dispatch"]
+        write_item(job["items"][0])
+        self.tick(event(job, "spawned", agent_id="A"), event(job, "complete", agent_id="A", error="host failed"))
+        self.assertEqual(self.snapshot().items["a"]["error"], "host failed")
+        state = self.tick(event(job, "uncertain", error="close response lost"))
+        self.assertEqual(state["close"], {})
+        self.assertIn(job["reservation_id"], state["reconcile"])
+        state = self.tick(event(job, "reconcile", outcome="stopped", agent_id="A",
+                                evidence="observed closure", closed=True))
+        self.assertEqual(state["lifecycle"], "failed")
+        self.assertEqual(self.snapshot().items["a"]["error"], "host failed")
