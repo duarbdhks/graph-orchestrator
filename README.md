@@ -85,6 +85,18 @@ python3 scripts/view_run.py /path/to/run --watch
 
 Watch mode checks for changes every 250 ms and keeps the last readable snapshot visible if a read fails. Press Ctrl+C to exit. Use `--once` to print the full graph if it exceeds the terminal height.
 
+For runs started with `--shared`, open the project and session list or
+select a registered run directly.
+
+```bash
+python3 scripts/view_run.py --watch
+python3 scripts/view_run.py --run "$run_id" --once
+```
+
+In the list, enter a run ID or unique prefix. Type `back` to return to the
+list, `n` or `p` to page, and `q` to exit. The list shows observed slot
+usage and running, completed, failed, waiting, or unknown status.
+
 ## Repo structure
 
 ```

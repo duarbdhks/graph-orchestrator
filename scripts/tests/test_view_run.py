@@ -54,15 +54,17 @@ class ViewRunTests(unittest.TestCase):
                                 "events": list(events), **fields})
 
     @contextmanager
-    def tty(self, *arguments, columns=60, rows=40):
+    def tty(self, *arguments, columns=60, rows=40, registry=None):
         master, slave = pty.openpty()
         try:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
             env = {**os.environ, "TERM": "xterm"}
             env.pop("COLUMNS", None)
             env.pop("LINES", None)
-            process = subprocess.Popen([sys.executable, "-B", SCRIPTS / "view_run.py", self.root, *arguments],
-                                       stdin=subprocess.DEVNULL, stdout=slave, stderr=slave, env=env)
+            target = [self.root] if registry is None else ["--registry-root", registry]
+            process = subprocess.Popen([sys.executable, "-B", SCRIPTS / "view_run.py", *target, *arguments],
+                                       stdin=subprocess.DEVNULL if registry is None else slave,
+                                       stdout=slave, stderr=slave, env=env)
             try:
                 yield process, master
             finally:
@@ -190,6 +192,55 @@ class ViewRunTests(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertIn("Snapshot read error", result.stderr)
         self.assertFalse(self.root.exists())
+
+    def make_registered(self, name, project, registry, status):
+        root = self.base / name
+        initial = initialize(plan(node(name, executor="inline")), root, project, name, "driver", registry)
+        request = {"run_id": initial["run_id"], "owner": "driver", "owner_epoch": 1, "expected_seq": 0}
+        active = step(root, request)
+        reservation, = active["dispatch"]
+        kind = {"failed": "complete", "completed": "complete", "unknown": "uncertain"}.get(status)
+        if kind:
+            extras = {"error": "lost status"} if status == "unknown" else {}
+            if status == "completed":
+                output = Path(reservation["items"][0]["artifact_ref"])
+                output.write_text(json.dumps({"item_id": name, "status": "ok", "findings": [],
+                                              "evidence": [], "confidence": "high", "errors": []}))
+            step(root, {**request, "expected_seq": active["seq"], "events": [
+                {"type": kind, "reservation_id": reservation["reservation_id"], **extras},
+            ]})
+        return initial["run_id"]
+
+    def test_shared_overview_and_tty_navigation_leave_files_unchanged(self):
+        registry = self.base / "registry"
+        alpha, beta = self.base / "alpha", self.base / "beta"
+        alpha.mkdir()
+        beta.mkdir()
+        active_id = self.make_registered("active-demo", alpha, registry, "running")
+        self.make_registered("done-demo", alpha, registry, "completed")
+        self.make_registered("bad-demo", beta, registry, "failed")
+        self.make_registered("lost-demo", beta, registry, "unknown")
+        before = {path: sha256(path.read_bytes()).hexdigest()
+                  for path in self.base.rglob("*") if path.is_file()}
+        with self.tty("--watch", registry=registry, columns=100, rows=50) as (process, terminal):
+            listing = self.read_until(terminal, b"'q' quit")
+            self.assertIn("Global slots observed", listing)
+            self.assertIn("Project / session / run", listing)
+            for status in ("running", "completed", "failed", "unknown"):
+                self.assertIn("[" + status, listing)
+            os.write(terminal, (active_id[:12] + "\n").encode())
+            detail = self.read_until(terminal, b"'back' for runs")
+            self.assertIn(f"Run {active_id} [running]", detail)
+            os.write(terminal, b"back\n")
+            self.assertIn("Project / session / run", self.read_until(terminal, b"'q' quit"))
+            os.write(terminal, b"q\n")
+            self.assertEqual(process.wait(timeout=5), 0)
+        result = subprocess.run([sys.executable, "-B", SCRIPTS / "view_run.py", "--registry-root",
+                                 registry, "--run", active_id, "--once"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Run {active_id} [running]", result.stdout)
+        self.assertEqual({path: sha256(path.read_bytes()).hexdigest()
+                          for path in self.base.rglob("*") if path.is_file()}, before)
 
 
 if __name__ == "__main__":
