@@ -158,7 +158,8 @@ plan revision under `plans/` and an atomic `ledger.jsonl` snapshot. The first
 row is versioned run metadata. Each following row is an item. The same
 definition and owner can retry an explicit `--run-root`. Use
 `--item-ids items.json` when a legacy cardinality needs concrete IDs.
-`export-ledger` projects the active items in the old row format.
+`export-ledger` projects the active items in the old row format and reports
+an unavailable or changed success artifact as failed in that projection.
 
 Every step takes `run_id`, `owner`, `owner_epoch`, `expected_seq`, and an
 `events` array. Copy the sequence from the last receipt. The optional
