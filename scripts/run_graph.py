@@ -369,13 +369,21 @@ def claim_for(path: Path, write: bool) -> dict:
     return {"path": str(path), "write": write, "inode": inode}
 
 
-def path_claims(node: dict, header: dict) -> list[dict]:
+def path_claims(node: dict, header: dict, write_locks=()) -> list[dict]:
     checkout = Path(header["checkout"])
-    return [
+    claims = [
         claim_for(Path(header["project_id"]) if value == "@git" else inside(checkout, checkout / value), write)
         for key, write in (("reads", False), ("writes", True))
         for value in node[key]
     ]
+    return claims + [lock for lock in write_locks if lock not in claims and
+                     any(claim["write"] and conflicts(lock, claim) for claim in claims)]
+
+
+def declared_write_locks(plan: dict, header: dict) -> list[dict]:
+    return path_claims({
+        "reads": [], "writes": [rule["resource"] for rule in plan["constraints"] if rule["type"] == "write_lock"],
+    }, header)
 
 
 def conflicts(a: dict, b: dict) -> bool:
@@ -738,9 +746,7 @@ def allocate(root: Path, snap: Snapshot, ready: list, limit: int, other=()) -> t
     slots = sum(res["slot"] for res in occupied)
     inlines = any(res["executor"] == "inline" for res in occupied)
     limits = {rule["resource"]: rule["limit"] for rule in plan["constraints"] if rule["type"] == "concurrency"}
-    write_locks = path_claims({
-        "reads": [], "writes": [rule["resource"] for rule in plan["constraints"] if rule["type"] == "write_lock"],
-    }, header)
+    write_locks = declared_write_locks(plan, header)
     usage = Counter(name for res in occupied for name in res["resources"])
     consumers = {key: set() for key in rows}
     for successor in plan["nodes"]:
@@ -759,9 +765,7 @@ def allocate(root: Path, snap: Snapshot, ready: list, limit: int, other=()) -> t
         if any(usage[name] >= limits[name] for name in resources if name in limits):
             blocked[key] = "resource limit"
             continue
-        claims = path_claims(node, header)
-        claims += [lock for lock in write_locks if lock not in claims and
-                   any(claim["write"] and conflicts(lock, claim) for claim in claims)]
+        claims = path_claims(node, header, write_locks)
         holder = next((owner for claim in claims for held, owner in paths if conflicts(claim, held)), None)
         if holder is not None:
             blocked[key] = f"path held by {holder}"

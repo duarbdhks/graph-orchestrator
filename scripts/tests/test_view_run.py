@@ -16,7 +16,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 from graph_contract import normalize_plan
 from run_graph import initialize, load_snapshot, step
-from view_run import observe, publish
+from view_run import RegistryDashboard, observe, publish
 
 
 class DashboardTests(unittest.TestCase):
@@ -89,3 +89,49 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(data.startswith('window.graphDashboard("'))
         self.assertEqual(json.loads(data[data.index(",") + 1:-3])["runs"][0]["title"], view["title"])
         self.assertEqual((self.run / "ledger.jsonl").read_bytes(), ledger)
+
+    def test_shared_view_reports_a_real_path_blocker_and_tracks_release(self):
+        registry = self.base / "registry"
+        second_project = self.project / "배포 검토"
+        second_project.mkdir()
+        shared_file = second_project / "안내문.md"
+        shared_file.write_text("검토 대기", encoding="utf-8")
+
+        def shared_run(directory, session, name):
+            run = self.base / session
+            plan = normalize_plan({"schema_version": 2, "goal": name, "nodes": [
+                {"id": "publish", "executor": "inline", "description": name,
+                 "writes": [str(shared_file.relative_to(directory))]},
+            ]})
+            initialized = initialize(plan, run, directory, session, "driver", registry)
+            return run, initialized
+
+        def advance(run, reply, *events):
+            return step(run, {"run_id": reply["run_id"], "owner": "driver", "owner_epoch": reply["owner_epoch"],
+                              "expected_seq": reply["seq"], "events": list(events)})
+
+        first, meta = shared_run(self.project, "technical-metadata-a", "교재 안내 작성")
+        second, other = shared_run(second_project, "technical-metadata-b", "공유 안내 검토")
+        active = advance(first, meta)
+        job, = active["dispatch"]
+        waiting = advance(second, other)
+        self.assertEqual(waiting["dispatch"], [])
+        before = (second / "ledger.jsonl").read_bytes()
+
+        viewer = RegistryDashboard(registry)
+        view = viewer.read()
+        self.assertEqual({run["project"] for run in view["runs"]}, {"교재 개편", "배포 검토"})
+        affected = next(run for run in view["runs"] if run["title"] == "공유 안내 검토")
+        self.assertIn("같은 파일", affected["reason"])
+        self.assertIn("같은 파일", affected["nodes"][0]["reason"])
+        self.assertNotIn("technical-metadata", json.dumps(view))
+
+        item, = job["items"]
+        Path(item["artifact_ref"]).write_text(json.dumps({"item_id": "publish", "status": "ok",
+             "findings": [], "evidence": [], "confidence": "high", "errors": []}), encoding="utf-8")
+        advance(first, active, {"type": "complete", "reservation_id": job["reservation_id"], "effects_verified": True})
+        updated = viewer.read()
+        self.assertEqual(len(updated["runs"]), 2)
+        self.assertEqual({run["id"] for run in updated["runs"]}, {meta["run_id"], other["run_id"]})
+        self.assertEqual(next(run for run in updated["runs"] if run["id"] == other["run_id"])["reason"], "")
+        self.assertEqual((second / "ledger.jsonl").read_bytes(), before)
