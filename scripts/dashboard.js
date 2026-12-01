@@ -8,6 +8,7 @@ const statuses = {
 };
 const projects = new Map();
 const cards = new Map();
+const exits = new Map();
 const taskCards = new Map();
 const listCards = new Map();
 const viewport = $("graph-viewport");
@@ -84,6 +85,45 @@ function reveal(node, delay = 0) {
   play(node, [{ opacity: 0, translate: "0 7px" }, { opacity: 1, translate: "0 0" }], 260, delay);
 }
 
+function retract(node) {
+  for (const [child, stop] of exits) {
+    if (node.contains(child)) stop();
+  }
+  if (exits.size >= 4 || reducedMotion.matches || document.hidden) {
+    node.remove();
+    return;
+  }
+  const style = getComputedStyle(node);
+  const expanded = {
+    blockSize: node.getBoundingClientRect().height + "px",
+    marginBlockEnd: style.marginBlockEnd,
+    paddingBlockStart: style.paddingBlockStart,
+    paddingBlockEnd: style.paddingBlockEnd,
+    borderBlockStartWidth: style.borderBlockStartWidth,
+    borderBlockEndWidth: style.borderBlockEndWidth,
+  };
+  node.inert = true;
+  const motion = play(node, [
+    { ...expanded, opacity: 1, translate: "0 0" },
+    { ...expanded, opacity: .65, translate: "-8px 0", offset: .66 },
+    { blockSize: "0px", marginBlockEnd: "0px", paddingBlockStart: "0px", paddingBlockEnd: "0px",
+      borderBlockStartWidth: "0px", borderBlockEndWidth: "0px", opacity: 0, translate: "-16px 0" },
+  ], 260);
+  if (!motion) {
+    node.remove();
+    return;
+  }
+  const remove = () => {
+    exits.delete(node);
+    node.remove();
+  };
+  exits.set(node, () => {
+    motion.cancel();
+    remove();
+  });
+  motion.finished.then(remove, remove);
+}
+
 function sendSignal(edge, delivered = false, delay = 0) {
   if (listView || reducedMotion.matches || document.hidden || signals.childElementCount >= 10) return;
   const packet = element("span", delivered ? "graph-signal is-delivered" : "graph-signal", signals);
@@ -111,15 +151,12 @@ function progress(node, run) {
 }
 
 function updateList() {
-  for (const [id, card] of cards) {
-    if (!runs.has(id)) {
-      card.button.remove();
-      cards.delete(id);
-    }
-  }
   const shown = new Set();
   for (const run of runs.values()) {
     shown.add(run.projectKey);
+    if (!projects.has(run.projectKey) || !cards.has(run.id)) {
+      for (const stop of exits.values()) stop();
+    }
     if (!projects.has(run.projectKey)) {
       const section = element("section", "project", $("projects"));
       const heading = element("h2", "project-name", section);
@@ -130,7 +167,9 @@ function updateList() {
     if (!cards.has(run.id)) {
       const button = element("button", "run-card", project.list);
       button.type = "button";
-      button.addEventListener("click", () => selectRun(run.id));
+      button.addEventListener("click", () => {
+        if (cards.get(run.id)?.button === button) selectRun(run.id);
+      });
       const title = element("span", "run-title", button);
       const count = element("span", "run-count", button);
       const bar = element("span", "progress-fill", element("span", "progress-track", button));
@@ -146,10 +185,18 @@ function updateList() {
     progress(bar, run);
     note(reason, run.reason);
   }
+  const departingLists = new Set();
   for (const [key, project] of projects) {
     if (!shown.has(key)) {
-      project.section.remove();
       projects.delete(key);
+      departingLists.add(project.list);
+      retract(project.section);
+    }
+  }
+  for (const [id, card] of cards) {
+    if (!runs.has(id)) {
+      cards.delete(id);
+      if (!departingLists.has(card.button.parentElement)) retract(card.button);
     }
   }
 }
@@ -395,7 +442,7 @@ function changeZoom(delta) {
   applyZoom(true);
 }
 
-function layoutGraph() {
+function layoutGraph(animate) {
   const occupied = new Map();
   const born = [];
   let skipped = 0;
@@ -443,7 +490,7 @@ function layoutGraph() {
   attribute($("graph-edges"), "viewBox", ["0", "0", width || 1, height || 1].join(" "));
   wireGraph();
   applyZoom();
-  if (born.length && tasksById.size <= 60) {
+  if (animate && born.length && tasksById.size <= 60) {
     born.forEach((node, index) => reveal(node, Math.min(index, 15) * 19));
     play($("graph-edges"), [{ opacity: 0 }, { opacity: 1 }], 400, 110);
   }
@@ -499,15 +546,25 @@ function showProgress(run) {
 
 function selectRun(id) {
   const changed = id !== selected;
+  const removed = changed && selected !== null && !runs.has(selected);
   if (changed) {
     selected = id;
     resetGraph();
   }
   updateList();
   const run = runs.get(id);
-  hide($("workspace"), !run);
-  hide($("empty"), !!run);
-  if (!run) return;
+  const workspace = $("workspace");
+  const empty = $("empty");
+  hide(workspace, !run);
+  hide(empty, !!run);
+  if (!run) {
+    if (removed) {
+      tasksById.clear();
+      wireGraph();
+      if ($("notice").hidden) reveal(empty);
+    }
+    return;
+  }
 
   text($("run-title"), run.title);
   text($("run-state"), statuses[tone(run)]);
@@ -521,14 +578,14 @@ function selectRun(id) {
   const geometry = JSON.stringify(run.nodes.map((task) => [task.id, task.level, task.parents]));
   if (geometry !== topology) {
     topology = geometry;
-    layoutGraph();
+    layoutGraph(!removed);
   }
   for (const [key, card] of taskCards) paintTask(key, card);
   if (listView) updateTaskList();
   paintEdges();
   showTask();
   drawTaskPreview();
-  if (changed) reveal($("workspace").querySelector(".run-summary"));
+  if (changed) reveal(removed ? workspace : workspace.querySelector(".run-summary"));
 }
 
 $("view-switch").addEventListener("click", () => {
@@ -579,7 +636,16 @@ window.graphDashboard = (nextVersion, state) => {
     || run.nodes.some((task) => task.state === "running"));
   pollDelay = active ? 500 : 1000;
   const first = state.runs.find((run) => run.state === "running") || active || state.runs[0];
+  const focused = document.activeElement;
+  const hadFocus = $("projects").contains(focused) || $("workspace").contains(focused);
   selectRun(runs.has(selected) ? selected : first?.id ?? null);
+  if (hadFocus) {
+    if (!focused.isConnected || focused.closest("[hidden], [inert]") || focused.matches(":disabled")) {
+      (cards.get(selected)?.button ?? $("project-heading")).focus();
+    } else if (document.activeElement !== focused) {
+      focused.focus({ preventScroll: true });
+    }
+  }
   pulseActiveEdges();
 };
 

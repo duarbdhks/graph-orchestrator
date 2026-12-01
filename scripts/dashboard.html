@@ -38,7 +38,7 @@
 
     button { font: inherit; cursor: pointer; }
     button:disabled { color: var(--muted); opacity: .55; cursor: default; }
-    :is(button, a, #graph-viewport):focus-visible {
+    :is(button, a, #graph-viewport, #project-heading):focus-visible {
       outline: 2px solid var(--blue);
       outline-offset: 2px;
     }
@@ -67,10 +67,10 @@
       padding: 3px;
     }
 
-    .project + .project {
-      margin-block-start: .75rem;
-      padding-block-start: .75rem;
-      border-block-start: 1px solid var(--line);
+    .project:not(:last-child) {
+      margin-block-end: .75rem;
+      padding-block-end: .75rem;
+      border-block-end: 1px solid var(--line);
     }
 
     .project-name {
@@ -92,9 +92,14 @@
       text-align: start;
     }
 
-    .run-card + .run-card { margin-block-start: .25rem; }
+    .run-card:not(:last-child) { margin-block-end: .25rem; }
     .run-card:hover { background: var(--page); }
     .run-card[aria-current="true"] { background: var(--tone-soft); border-color: var(--tone-ink); }
+    .project[inert], .run-card[inert] {
+      min-block-size: 0;
+      overflow: clip;
+      pointer-events: none;
+    }
 
     .run-title { font-size: .875rem; font-weight: 700; }
     .run-count, #run-count, #run-breakdown {
@@ -434,7 +439,7 @@
 <body>
   <div class="dashboard">
     <aside class="sidebar" aria-labelledby="project-heading">
-      <h1 id="project-heading">프로젝트</h1>
+      <h1 id="project-heading" tabindex="-1">프로젝트</h1>
       <div id="projects"></div>
     </aside>
     <main>

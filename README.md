@@ -75,6 +75,18 @@ The viewer uses local files and Python 3.9+. Keep the command running for live u
 python3 scripts/view_run.py /path/to/run --watch
 ~~~
 
+### Clean up run records on macOS
+
+Run `graph-dashboard clean` with the local launcher, or run
+`python3 scripts/clean_runs.py` from the skill directory. Pick one ended
+run or preview completed and failed records at least 72 hours old. The
+menu lists what will be moved before it asks for confirmation.
+
+A run with no recent status needs your confirmation that its session
+ended. Held agent slots, file claims, or an unresolved operation protect
+the run. Cleanup moves its registration and dedicated run folder to the
+macOS Trash. Custom folders and folders with other files keep their contents.
+
 ## Project docs
 
 - [Skill instructions](SKILL.md) · [Execution contract](references/execution-contract.md) · [Plan schema](references/plan-schema.md)
