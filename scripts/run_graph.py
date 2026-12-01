@@ -622,6 +622,9 @@ def allocate(root: Path, snap: Snapshot, ready: list, limit: int, other=()) -> t
     slots = sum(res["slot"] for res in occupied)
     inlines = any(res["executor"] == "inline" for res in occupied)
     limits = {rule["resource"]: rule["limit"] for rule in plan["constraints"] if rule["type"] == "concurrency"}
+    write_locks = path_claims({
+        "reads": [], "writes": [rule["resource"] for rule in plan["constraints"] if rule["type"] == "write_lock"],
+    }, header)
     usage = Counter(name for res in occupied for name in res["resources"])
     consumers = {key: set() for key in rows}
     for successor in plan["nodes"]:
@@ -641,6 +644,8 @@ def allocate(root: Path, snap: Snapshot, ready: list, limit: int, other=()) -> t
             blocked[key] = "resource limit"
             continue
         claims = path_claims(node, header)
+        claims += [lock for lock in write_locks if lock not in claims and
+                   any(claim["write"] and conflicts(lock, claim) for claim in claims)]
         holder = next((owner for claim in claims for held, owner in paths if conflicts(claim, held)), None)
         if holder is not None:
             blocked[key] = f"path held by {holder}"
@@ -770,9 +775,13 @@ def main(argv=None) -> int:
             request = json.load(sys.stdin) if args.request == "-" else read_json(Path(args.request))
             out = step(args.run_root, request)
         else:
-            snap = load_snapshot(args.run_root)
+            root = args.run_root.resolve()
+            snap = load_snapshot(root)
             for node in snap.plan["nodes"]:
                 row = snap.items[node["id"]]
+                if row["status"] == "done" and not valid_output(root, row):
+                    row = {**row, "status": "failed", "output_ref": None, "evidence_refs": [],
+                           "error": "current result missing or digest mismatch"}
                 fields = ("item_id", "status", "attempt", "output_ref", "evidence_refs", "error")
                 print(json.dumps({**{field: row[field] for field in fields},
                                   "input_refs": [ref["path"] for ref in row["input_refs"]]}))

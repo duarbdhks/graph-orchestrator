@@ -148,6 +148,29 @@ class DispatchTests(RunCase):
         self.assertEqual(self.tick(event(a, "complete"))["lifecycle"], "failed")
         self.assertIsNone(self.snapshot().items["a"]["output_ref"])
 
+    def test_declared_directory_write_lock_covers_child_paths(self):
+        self.initialize(plan(node("a", writes=["src/a"]), node("b", writes=["src/b"]),
+                             constraints=[{"type": "write_lock", "resource": "src", "limit": 1}]))
+        state = self.tick()
+        job, = state["dispatch"]
+        self.assertEqual(job["items"][0]["item_id"], "a")
+        self.assertEqual(state["waiting"]["b"], "path held by a")
+
+    def test_legacy_export_does_not_publish_a_replaced_result(self):
+        self.initialize(plan(node("a", executor="inline")))
+        job, = self.tick()["dispatch"]
+        item, = job["items"]
+        write_item(item)
+        self.tick(event(job, "complete"))
+        self.assertEqual(self.cli("export-ledger", self.root)["status"], "done")
+        output = Path(item["artifact_ref"])
+        output.write_text(output.read_text() + " ")
+        ledger = (self.root / "ledger.jsonl").read_bytes()
+        row = self.cli("export-ledger", self.root)
+        self.assertEqual(row["status"], "failed")
+        self.assertIsNone(row["output_ref"])
+        self.assertEqual((self.root / "ledger.jsonl").read_bytes(), ledger)
+
 
 class RecoveryTests(RunCase):
     def finish_inline(self, job):
