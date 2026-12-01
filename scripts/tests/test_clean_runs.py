@@ -72,10 +72,10 @@ class CleanRunsTests(unittest.TestCase):
         path.rename(self.trash / path.name)
         return True
 
-    def menu(self, *inputs):
+    def menu(self, *inputs, all_finished=False):
         output = StringIO()
         with redirect_stdout(output), patch("builtins.input", side_effect=inputs) as prompt:
-            status = clean_runs.interactive(self.root)
+            status = clean_runs.interactive(self.root, all_finished=all_finished)
         return status, output.getvalue(), prompt
 
     def test_bulk_only_removes_settled_records_at_or_past_72_hours(self):
@@ -98,6 +98,31 @@ class CleanRunsTests(unittest.TestCase):
         self.assertTrue(recent.exists() and stale.exists())
         self.assertEqual({run["title"] for run in viewer.read()["runs"]},
                          {"still recent", "needs owner confirmation"})
+
+    def test_all_previews_recent_finished_records_and_preserves_unconfirmed_runs(self):
+        recent = self.run_path("recent completion", when=NOW - 5)
+        failed = self.run_path("recent failure", when=NOW - 5, fail=True)
+        unconfirmed = self.run_path("needs owner confirmation", when=NOW - 120, finish=False)
+        unreadable_result = self.run_path("needs result confirmation", when=NOW - 5)
+        next((unreadable_result / "items").glob("*/*.json")).unlink()
+
+        with patch("clean_runs.time.time", return_value=NOW):
+            with patch("clean_runs.trash", side_effect=self.move_fixture) as trash:
+                status, output, prompt = self.menu("", all_finished=True)
+                self.assertEqual(status, 0)
+                self.assertEqual(prompt.call_count, 1)
+                self.assertIn("정리할 실행 2건", output)
+                self.assertIn("recent completion", output)
+                self.assertIn("recent failure", output)
+                self.assertNotIn("needs owner confirmation", output)
+                self.assertNotIn("needs result confirmation", output)
+                trash.assert_not_called()
+                status, output, _ = self.menu("y", all_finished=True)
+
+        self.assertEqual(status, 0)
+        self.assertIn("목록에서 제거 2건", output)
+        self.assertFalse(recent.exists() or failed.exists())
+        self.assertTrue(unconfirmed.is_dir() and unreadable_result.is_dir())
 
     def test_manual_confirmation_keeps_files_for_a_custom_run_root(self):
         path = self.run_path("custom QA", when=NOW - 120, managed=False, finish=False)
@@ -129,7 +154,7 @@ class CleanRunsTests(unittest.TestCase):
         with patch("run_graph.time.time", return_value=NOW):
             self.advance(path, {"type": "pause"}, {"type": "resume"})
         with patch("clean_runs.trash") as trash:
-            outcome = clean_runs.clean_run(self.root, preview, bulk=False, move_files=True)
+            outcome = clean_runs.clean_run(self.root, preview, mode="one", move_files=True)
         trash.assert_not_called()
         self.assertFalse(outcome.removed)
         self.assertTrue(preview.ref.exists())
@@ -138,7 +163,7 @@ class CleanRunsTests(unittest.TestCase):
         path = self.run_path("settled QA", when=NOW - 300)
         preview = self.candidate(path)
         with patch("clean_runs.trash", return_value=False) as trash:
-            outcome = clean_runs.clean_run(self.root, preview, bulk=False, move_files=True)
+            outcome = clean_runs.clean_run(self.root, preview, mode="one", move_files=True)
         trash.assert_called_once_with(preview.ref)
         self.assertTrue(outcome.failed)
         self.assertFalse(outcome.removed)
@@ -148,7 +173,7 @@ class CleanRunsTests(unittest.TestCase):
             return self.move_fixture(target) if target == preview.ref else False
 
         with patch("clean_runs.trash", side_effect=fail_folder):
-            outcome = clean_runs.clean_run(self.root, preview, bulk=False, move_files=True)
+            outcome = clean_runs.clean_run(self.root, preview, mode="one", move_files=True)
         self.assertTrue(outcome.failed and outcome.removed)
         self.assertIn(str(path), outcome.message)
         self.assertTrue(path.is_dir())
@@ -160,7 +185,7 @@ class CleanRunsTests(unittest.TestCase):
         preview = self.candidate(path)
         other = self.candidate(nested)
         with patch("clean_runs.trash", side_effect=self.move_fixture) as trash:
-            outcome = clean_runs.clean_run(self.root, preview, bulk=False, move_files=True)
+            outcome = clean_runs.clean_run(self.root, preview, mode="one", move_files=True)
         trash.assert_called_once_with(preview.ref)
         self.assertTrue(outcome.failed and outcome.removed)
         self.assertTrue(other.ref.is_file() and nested.is_dir())
