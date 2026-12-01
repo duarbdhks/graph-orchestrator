@@ -16,7 +16,10 @@ import time
 from unicodedata import east_asian_width
 
 import run_registry
-from run_graph import Snapshot, dependencies, digest, frontier, gated, graph_order, load_header, load_snapshot
+from run_graph import (
+    Snapshot, awaiting_reconciliation, dependencies, digest, frontier, gated,
+    graph_order, load_header, load_snapshot,
+)
 
 
 READ_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError)
@@ -31,7 +34,7 @@ def recent_observation(header: dict) -> float | None:
 def run_status(header: dict, now: float) -> str:
     lifecycle = header["lifecycle"]
     active = header["reservations"]
-    if any(entry["state"] == "uncertain" for entry in active.values()):
+    if any(awaiting_reconciliation(entry) for entry in active.values()):
         return "unknown"
     if lifecycle in ("completed", "failed"):
         return lifecycle
@@ -177,9 +180,16 @@ def _watch(root: Path) -> None:
         time.sleep(REFRESH_SECONDS)
 
 
-def entries(registry: Path) -> dict:
+def entries(registry: Path, groups=("open", "history")) -> dict:
     rows = {}
-    for path in run_registry.paths(registry):
+    paths = []
+    for group in groups:
+        try:
+            paths.extend(run_registry.paths(registry, (group,), missing_ok=True))
+        except OSError as exc:
+            key = f"{group} registry"
+            rows[key] = ({"run_id": key, "project_id": "?", "session_id": "?", "run_root": None}, None, str(exc))
+    for path in paths:
         key = path.stem
         ref = {"run_id": key, "project_id": "?", "session_id": "?", "run_root": None}
         header = None
@@ -189,6 +199,8 @@ def entries(registry: Path) -> dict:
             root = Path(ref["run_root"])
             loaded = load_header(root)
             run_registry.match(ref, loaded, registry)
+            if path.parent.name == "history" and loaded["reservations"]:
+                raise ValueError("history entry still has reservations")
             revision = loaded.get("plan_revision")
             if not isinstance(revision, str) or len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision):
                 raise ValueError("invalid plan revision")
@@ -228,8 +240,7 @@ def overview(rows: dict, registry: Path) -> list[str]:
             status += f"  {slots} slots (session {session_used[session]})  seq {header['seq']}"
             observed = recent_observation(header)
             if observed is not None:
-                age = max(0, int(time.time() - observed))
-                status += f"  last seen {age}s"
+                status += "  last seen " + time.strftime("%H:%M:%S", time.localtime(observed))
         lines.append(f"{project} / {session} / {run_id}  [{status}]")
     if any(header is None for _, header, _ in order):
         lines.append("Slot totals are incomplete")
@@ -249,13 +260,27 @@ def select_run(rows: dict, selection: str) -> Path:
 def watch_registry(registry: Path) -> None:
     selected = None
     rows, old, last_detail = {}, None, []
+    history, history_stamp, history_check = {}, None, 0.0
+    detail_plan = detail_stamp = detail_expiry = detail_error = None
+    wrapped_key, visible = None, []
     error = ""
     page = 0
     now = 0.0
     tty = sys.stdout.isatty() and sys.stdin.isatty() and os.environ.get("TERM") != "dumb"
+
+    def poll():
+        nonlocal history, history_stamp, history_check
+        stamp = _file_stamp(registry / "runs" / "history")
+        instant = time.monotonic()
+        if stamp != history_stamp or instant >= history_check:
+            history = entries(registry, ("history",))
+            history_stamp = stamp
+            history_check = instant + 30
+        return {**history, **entries(registry, ("open",))}
+
     if os.name != "posix" or not tty:
         while True:
-            frame = overview(entries(registry), registry)
+            frame = overview(poll(), registry)
             if frame != old:
                 print("\n".join(_wrap_lines(frame, _terminal_size()[0])), flush=True)
                 old = frame
@@ -264,18 +289,24 @@ def watch_registry(registry: Path) -> None:
         size = shutil.get_terminal_size()
         if selected is None:
             if time.monotonic() >= now:
-                rows = entries(registry)
+                rows = poll()
                 now = time.monotonic() + 1
             lines = overview(rows, registry)
             prompt = "Run ID or prefix, 'n'/'p' page, 'q' quit"
         else:
-            try:
-                _, last_detail, _ = _read_run(selected)
-                lines = last_detail
-            except READ_ERRORS as exc:
-                lines = ["Status unknown", str(exc), *last_detail]
+            stamp = (_file_stamp(selected / "ledger.jsonl"), _file_stamp(detail_plan) if detail_plan else None)
+            if stamp != detail_stamp or detail_error is not None or (detail_expiry is not None and time.time() >= detail_expiry):
+                try:
+                    detail_plan, last_detail, detail_expiry = _read_run(selected)
+                    detail_stamp, detail_error = stamp, None
+                except READ_ERRORS as exc:
+                    detail_error = str(exc)
+            lines = ["Status unknown", detail_error, *last_detail] if detail_error else last_detail
             prompt = "'back' for runs, 'n'/'p' page, 'q' quit"
-        visible = _wrap_lines(lines, size.columns)
+        current_key = (size.columns, lines)
+        if current_key != wrapped_key:
+            visible = _wrap_lines(lines, size.columns)
+            wrapped_key = current_key
         height = max(1, size.lines - 3)
         pages = max(1, (len(visible) + height - 1) // height)
         page = min(page, pages - 1)
@@ -300,6 +331,7 @@ def watch_registry(registry: Path) -> None:
         elif command:
             try:
                 selected, last_detail, page = select_run(rows, command), [], 0
+                detail_plan = detail_stamp = detail_expiry = detail_error = None
             except ValueError as exc:
                 error = str(exc)
 

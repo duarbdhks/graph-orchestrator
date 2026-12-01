@@ -242,6 +242,26 @@ class ViewRunTests(unittest.TestCase):
         self.assertEqual({path: sha256(path.read_bytes()).hexdigest()
                           for path in self.base.rglob("*") if path.is_file()}, before)
 
+    def test_overview_marks_unlistable_registry_unknown(self):
+        registry = self.base / "registry"
+        project = self.base / "project"
+        project.mkdir()
+        self.make_registered("demo", project, registry, "running")
+        directory = registry / "runs" / "open"
+        mode = directory.stat().st_mode & 0o777
+        try:
+            directory.chmod(0o300)
+            if os.access(directory, os.R_OK):
+                self.skipTest("test process can still list the directory")
+            proc = subprocess.run([sys.executable, "-B", SCRIPTS / "view_run.py",
+                                   "--registry-root", registry, "--once"], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("open registry", proc.stdout)
+            self.assertIn("unknown", proc.stdout)
+            self.assertIn("Slot totals are incomplete", proc.stdout)
+        finally:
+            directory.chmod(mode)
+
 
 if __name__ == "__main__":
     unittest.main()
