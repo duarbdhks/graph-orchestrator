@@ -342,6 +342,144 @@ def gate_value(header: dict, node: dict, refs: list[dict], kind: str):
     return None
 
 
+def revise(root: Path, snap: Snapshot, event: dict) -> bool:
+    header, old_plan, rows = snap
+    if event.get("expected_revision") != header["plan_revision"]:
+        raise ValueError("stale plan revision")
+    _, old_successors = graph_order(old_plan)
+    if event["type"] == "retry":
+        ids = event.get("items")
+        if not isinstance(ids, list) or not ids:
+            raise ValueError("retry needs a non-empty item list")
+        changed = {identifier(key, "retry item ID") for key in ids}
+        if any(key not in old_successors or rows[key]["attempt"] >= 3 for key in changed):
+            raise ValueError("unknown item or retry limit reached")
+        next_plan, new_successors = old_plan, old_successors
+    else:
+        next_plan = normalize_plan(event.get("plan"))
+        if next_plan == old_plan:
+            return False
+        _, new_successors = graph_order(next_plan)
+        before = {node["id"]: node for node in old_plan["nodes"]}
+        after = {node["id"]: node for node in next_plan["nodes"]}
+        changed = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+        old_gates, new_gates = gated(old_plan), gated(next_plan)
+        changed.update(key for key in old_gates.keys() | new_gates.keys() if old_gates.get(key) != new_gates.get(key))
+
+    affected = set(changed)
+    queue = list(changed)
+    for key in queue:
+        for child in set(old_successors.get(key, ())) | set(new_successors.get(key, ())):
+            if child not in affected:
+                affected.add(child)
+                queue.append(child)
+    if any(key in affected for reservation in header["reservations"].values() for key in reservation["items"]):
+        raise ValueError("affected attempt still owns a reservation")
+    for key in affected:
+        attempt = rows[key]["attempt"] if key in rows else 0
+        rows[key] = new_item(key, attempt)
+        if attempt >= 3:
+            rows[key].update(status="failed", error="dispatch limit reached")
+        for kind in ("verify", "approval"):
+            header["gates"].pop(gate_key(kind, key), None)
+    if next_plan is not old_plan:
+        header["plan_revision"] = store_plan(root, next_plan)
+        old_plan.clear()
+        old_plan.update(next_plan)
+    if header["lifecycle"] in ("completed", "failed"):
+        header["lifecycle"] = "active"
+    return True
+
+
+def awaiting_reconciliation(reservation: dict) -> bool:
+    return reservation["state"] == "uncertain" or (
+        reservation["state"] == "finished" and reservation.get("error") is not None
+    )
+
+
+def reconcile(root: Path, snap: Snapshot, nodes: dict, event: dict) -> bool:
+    header, _, rows = snap
+    rid = identifier(event.get("reservation_id"), "reservation ID")
+    reservation = header["reservations"].get(rid)
+    if reservation is None:
+        return False
+    identifier(event.get("evidence"), "host observation")
+    if reservation["state"] != "prepared" and not awaiting_reconciliation(reservation):
+        raise ValueError("reservation is not awaiting reconciliation")
+    outcome = event.get("outcome")
+    child = event.get("agent_id")
+    if reservation["agent_id"] is not None and child != reservation["agent_id"]:
+        raise ValueError("host observation does not match the agent")
+    if reservation["state"] == "finished":
+        if outcome != "stopped":
+            raise ValueError("finished attempt needs a stopped observation")
+        changed = False
+        if event.get("closed") is True and reservation["slot"]:
+            reservation["slot"] = False
+            changed = True
+        if event.get("effects_verified") is True and reservation["claims"]:
+            reservation["claims"] = []
+            changed = True
+        if not (reservation["slot"] or reservation["claims"]):
+            del header["reservations"][rid]
+        return changed
+    if outcome == "not_started":
+        if reservation["agent_id"] is not None or child is not None:
+            raise ValueError("an accepted child needs a stopped observation")
+        reservation["state"] = "prepared"
+        return fold_event(root, snap, nodes, {
+            "type": "refused", "reservation_id": rid, "error": event["evidence"], "capacity": True,
+        })
+    if outcome not in ("stopped", "running"):
+        raise ValueError("unknown reconciliation outcome")
+    if child is not None:
+        child = identifier(child, "agent ID")
+    if outcome == "running" and (not reservation["slot"] or not child):
+        raise ValueError("running observation needs a child ID")
+    if outcome == "stopped" and reservation["slot"] and child is None and event.get("closed") is not True:
+        raise ValueError("unidentified stopped child also requires verified slot release")
+    reservation.update(agent_id=child, error=None, state="attached" if reservation["slot"] else "prepared")
+    if outcome == "stopped":
+        fold_event(root, snap, nodes, {**event, "type": "complete"})
+        if event.get("closed") is True and rid in header["reservations"]:
+            reservation["slot"] = False
+            if not reservation["claims"]:
+                del header["reservations"][rid]
+    return True
+
+
+def control(root: Path, snap: Snapshot, nodes: dict, event: dict) -> bool:
+    if not isinstance(event, dict):
+        raise ValueError("event must be an object")
+    header = snap.header
+    kind = event.get("type")
+    if kind in ("retry", "amend"):
+        return revise(root, snap, event)
+    if kind == "reconcile":
+        return reconcile(root, snap, nodes, event)
+    if kind == "takeover":
+        owner = identifier(event.get("new_owner"), "new owner")
+        identifier(event.get("evidence"), "evidence previous owner stopped")
+        if owner == header["owner"]:
+            raise ValueError("takeover requires a different owner")
+        header.update(owner=owner, owner_epoch=header["owner_epoch"] + 1, observed_at=None)
+        if header["lifecycle"] == "active":
+            header["lifecycle"] = "paused"
+        for reservation in header["reservations"].values():
+            if reservation["state"] != "finished":
+                reservation.update(state="uncertain", error="previous owner stopped")
+        return True
+    if kind == "pause" and header["lifecycle"] == "active":
+        header["lifecycle"] = "paused"
+        return True
+    if kind == "resume" and header["lifecycle"] == "paused":
+        header["lifecycle"] = "active"
+        return True
+    if kind in ("pause", "resume"):
+        return False
+    return fold_event(root, snap, nodes, event)
+
+
 def fold_event(root: Path, snap: Snapshot, nodes: dict, event: dict) -> bool:
     if not isinstance(event, dict):
         raise ValueError("event must be an object")
@@ -399,9 +537,9 @@ def fold_event(root: Path, snap: Snapshot, nodes: dict, event: dict) -> bool:
         del header["reservations"][rid]
     elif event_type == "uncertain":
         reason = identifier(event.get("error"), "uncertainty reason")
-        if state == "uncertain" and reservation.get("error") == reason:
+        if awaiting_reconciliation(reservation) and reservation.get("error") == reason:
             return False
-        reservation.update(state="uncertain", error=reason)
+        reservation.update(state="finished" if state == "finished" else "uncertain", error=reason)
     elif event_type == "complete":
         if state == "finished":
             return False
@@ -595,10 +733,15 @@ def step(root: Path, request: dict) -> dict:
         nodes = {node["id"]: node for node in plan["nodes"]}
         changed = False
         capacity_refused = False
-        for event in request.get("events", []):
-            event_changed = fold_event(root, snap, nodes, event)
+        events = request.get("events", [])
+        if any(isinstance(event, dict) and event.get("type") == "takeover" for event in events) and len(events) != 1:
+            raise ValueError("takeover must be the only event in its step")
+        for event in events:
+            event_changed = control(root, snap, nodes, event)
             changed |= event_changed
             capacity_refused |= event_changed and event["type"] == "refused" and event.get("capacity") is True
+            if event["type"] == "amend":
+                nodes = {node["id"]: node for node in plan["nodes"]}
         ready, waiting, propagated = frontier(root, snap, nodes)
         if reserve and header["lifecycle"] == "active" and not capacity_refused:
             dispatches, blocked = allocate(root, snap, ready, limit)
@@ -608,7 +751,7 @@ def step(root: Path, request: dict) -> dict:
         changed |= propagated or bool(dispatches)
         active = header["reservations"]
         active_rows = [rows[key] for key in nodes]
-        if header["lifecycle"] == "active" and not active and all(
+        if header["lifecycle"] in ("active", "paused") and not active and all(
             row["status"] in ("done", "failed", "blocked") for row in active_rows
         ):
             header["lifecycle"] = "completed" if all(valid_output(root, row) for row in active_rows) else "failed"
@@ -622,8 +765,9 @@ def step(root: Path, request: dict) -> dict:
     return {
         **receipt(root, header), "dispatch": dispatches, "waiting": {**waiting, **blocked},
         "wait_ids": [entry["agent_id"] for entry in active.values() if entry["state"] == "attached"],
-        "close": {rid: entry["agent_id"] for rid, entry in active.items() if entry["state"] == "finished" and entry["slot"]},
-        "reconcile": {rid: entry["error"] for rid, entry in active.items() if entry["state"] == "uncertain"},
+        "close": {rid: entry["agent_id"] for rid, entry in active.items()
+                  if entry["state"] == "finished" and entry["slot"] and not awaiting_reconciliation(entry)},
+        "reconcile": {rid: entry["error"] for rid, entry in active.items() if awaiting_reconciliation(entry)},
     }
 
 

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -169,3 +170,102 @@ class DispatchTests(RunCase):
         self.assertEqual(row["status"], "failed")
         self.assertIsNone(row["output_ref"])
         self.assertEqual((self.root / "ledger.jsonl").read_bytes(), ledger)
+
+
+class RecoveryTests(RunCase):
+    def finish_inline(self, job):
+        item, = job["items"]
+        write_item(item)
+        return self.tick(event(job, "complete"))
+
+    def test_redo_diamond_keeps_sibling_and_clears_gate(self):
+        raw = plan(
+            node("a", executor="inline"), node("b", "a", executor="inline"),
+            node("c", "a", executor="inline"), node("d", "b", "c", executor="inline"),
+            gates=[{"type": "verify", "before": "d"}, {"type": "approval", "before": "d"}],
+        )
+        self.initialize(raw)
+        self.tick()
+        for key in "abc":
+            job, = self.state["dispatch"]
+            self.assertEqual(job["items"][0]["item_id"], key)
+            self.finish_inline(job)
+        verify = {"type": "gate", "kind": "verify", "before": "d", "verdict": "pass", "evidence": "verified old inputs"}
+        approve = {**verify, "kind": "approval", "evidence": "approved old inputs"}
+        join, = self.tick(verify, approve)["dispatch"]
+        self.assertEqual(self.finish_inline(join)["lifecycle"], "completed")
+        before = self.snapshot()
+        raw["nodes"][1]["description"] = "revised rubric"
+        job, = self.tick({"type": "amend", "expected_revision": before.header["plan_revision"], "plan": raw})["dispatch"]
+        self.assertEqual(job["items"][0]["item_id"], "b")
+        self.assertEqual(job["items"][0]["attempt"], 2)
+        self.assertEqual(self.snapshot().items["c"], before.items["c"])
+        self.assertFalse(self.finish_inline(job)["dispatch"])
+        self.assertIn("approval", self.state["waiting"]["d"])
+        self.assertEqual(self.snapshot().header["gates"], {})
+
+    def test_amend_adds_independent_branch_without_changing_running_attempts(self):
+        raw = plan(node("a"), node("b"))
+        self.initialize(raw)
+        a, b = self.tick()["dispatch"]
+        previous = self.snapshot()
+        raw["nodes"][0]["description"] = "new"
+        with self.assertRaisesRegex(ValueError, "still owns"):
+            self.tick({"type": "amend", "expected_revision": previous.header["plan_revision"], "plan": raw})
+        del raw["nodes"][0]["description"]
+        raw["nodes"].append(node("new"))
+        added, = self.tick({"type": "amend", "expected_revision": previous.header["plan_revision"], "plan": raw}, limit=3)["dispatch"]
+        self.assertEqual(added["items"][0]["item_id"], "new")
+        now = self.snapshot()
+        for job in (a, b):
+            ref = job["reservation_id"]
+            self.assertEqual(now.header["reservations"][ref], previous.header["reservations"][ref])
+
+    def test_takeover_rejects_stale_driver_and_retains_unknown_claim(self):
+        self.initialize(plan(node("a", writes=["src"]), node("b", writes=["src/y"])))
+        job, = self.tick()["dispatch"]
+        old = self.request(event(job, "spawned", agent_id="old-child"))
+        self.tick(event(job, "uncertain", error="lost response"))
+        self.tick({"type": "takeover", "new_owner": "new", "evidence": "verified old driver exit"})
+        self.assertEqual(self.state["owner_epoch"], 2)
+        self.assertEqual(self.state["lifecycle"], "paused")
+        with self.assertRaisesRegex(ValueError, "stale"):
+            step(self.root, old)
+        self.owner = "new"
+        resumed = self.tick({"type": "resume"})
+        self.assertEqual(resumed["dispatch"], [])
+        self.assertIn(job["reservation_id"], resumed["reconcile"])
+        self.assertEqual(resumed["waiting"]["b"], "path held by a")
+        result, = job["items"]
+        write_item(result)
+        next_job, = self.tick(event(job, "reconcile", outcome="stopped", agent_id="old-child",
+                                    evidence="matching child stop and close", closed=True, effects_verified=True))["dispatch"]
+        self.assertEqual(next_job["items"][0]["item_id"], "b")
+        self.assertEqual(self.snapshot().items["a"]["attempt"], 1)
+
+    def test_failed_ledger_replace_leaves_previous_plan_readable(self):
+        raw = plan(node("a"))
+        self.initialize(raw)
+        before = self.snapshot()
+        raw["nodes"].append(node("b"))
+        request = self.request({"type": "amend", "expected_revision": before.header["plan_revision"], "plan": raw})
+        with patch("run_graph.store_ledger", side_effect=OSError("interrupted before ledger replace")):
+            with self.assertRaises(OSError):
+                step(self.root, request)
+        self.assertEqual(self.snapshot(), before)
+        amended = step(self.root, request)
+        self.assertEqual({j["items"][0]["item_id"] for j in amended["dispatch"]}, {"a", "b"})
+
+    def test_uncertain_close_preserves_recorded_failure(self):
+        self.initialize(plan(node("a")))
+        job, = self.tick()["dispatch"]
+        write_item(job["items"][0])
+        self.tick(event(job, "spawned", agent_id="A"), event(job, "complete", agent_id="A", error="host failed"))
+        self.assertEqual(self.snapshot().items["a"]["error"], "host failed")
+        state = self.tick(event(job, "uncertain", error="close response lost"))
+        self.assertEqual(state["close"], {})
+        self.assertIn(job["reservation_id"], state["reconcile"])
+        state = self.tick(event(job, "reconcile", outcome="stopped", agent_id="A",
+                                evidence="observed closure", closed=True))
+        self.assertEqual(state["lifecycle"], "failed")
+        self.assertEqual(self.snapshot().items["a"]["error"], "host failed")
