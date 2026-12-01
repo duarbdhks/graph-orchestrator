@@ -14,6 +14,7 @@ const viewport = $("graph-viewport");
 const board = $("graph-board");
 const canvas = $("graph-size");
 const signals = $("graph-signals");
+const preview = $("task-preview");
 const nodeWidth = 216;
 const nodeHeight = 72;
 const columnStep = 268;
@@ -37,6 +38,9 @@ let pollDelay = 1000;
 let pollTimer;
 let reading = false;
 let lastPulse = -Infinity;
+let previewTarget = null;
+let previewTimer;
+let detailLinksKey = "";
 
 board.style.setProperty("--node-width", nodeWidth + "px");
 board.style.setProperty("--node-height", nodeHeight + "px");
@@ -150,6 +154,50 @@ function updateList() {
   }
 }
 
+function closeTaskPreview() {
+  window.clearTimeout(previewTimer);
+  previewTarget?.node.removeAttribute("aria-describedby");
+  previewTarget = null;
+  hide(preview, true);
+}
+
+function drawTaskPreview() {
+  if (!previewTarget) return;
+  const { id, node } = previewTarget;
+  const task = tasksById.get(id);
+  if (!task || !node.isConnected) {
+    closeTaskPreview();
+    return;
+  }
+  const state = tone(task);
+  attribute(preview, "data-state", state);
+  text($("task-preview-title"), task.title);
+  text($("task-preview-state"), statuses[state]);
+  note($("task-preview-reason"), task.reason);
+  hide(preview, false);
+  const bounds = node.getBoundingClientRect();
+  const left = Math.min(bounds.left, document.documentElement.clientWidth - preview.offsetWidth - 10);
+  const above = bounds.top - preview.offsetHeight - 8;
+  const below = Math.min(bounds.bottom + 8, innerHeight - preview.offsetHeight - 10);
+  preview.style.left = Math.max(10, left) + "px";
+  preview.style.top = Math.max(10, above >= 10 ? above : below) + "px";
+}
+
+function openTaskPreview(id, node) {
+  if (previewTarget?.node !== node) closeTaskPreview();
+  window.clearTimeout(previewTimer);
+  previewTarget = { id, node };
+  node.setAttribute("aria-describedby", "task-preview");
+  drawTaskPreview();
+}
+
+function leaveTaskPreview() {
+  window.clearTimeout(previewTimer);
+  previewTimer = window.setTimeout(() => {
+    if (!previewTarget?.node.matches(":hover, :focus-visible") && !preview.matches(":hover")) closeTaskPreview();
+  }, 130);
+}
+
 function taskButton(container, className, id, isList = false) {
   const node = element("button", className, container);
   node.type = "button";
@@ -158,6 +206,16 @@ function taskButton(container, className, id, isList = false) {
   const title = element("span", "task-title", node);
   const state = element("span", "task-state", node);
   const reason = isList ? element("span", "task-list-reason", node) : null;
+  if (!isList) {
+    node.addEventListener("pointerenter", (event) => {
+      if (event.pointerType !== "touch") openTaskPreview(id, node);
+    });
+    node.addEventListener("focus", () => {
+      if (node.matches(":focus-visible")) openTaskPreview(id, node);
+    });
+    node.addEventListener("pointerleave", leaveTaskPreview);
+    node.addEventListener("blur", leaveTaskPreview);
+  }
   return { node, title, state, reason };
 }
 
@@ -202,6 +260,41 @@ function paintEdges() {
   }
 }
 
+function showTaskLinks(task) {
+  const parents = task.parents.map((id) => tasksById.get(id)).filter(Boolean);
+  const links = task.links || [];
+  const key = JSON.stringify([parents.map(({ id, title }) => [id, title]), links]);
+  if (key === detailLinksKey) return;
+  detailLinksKey = key;
+
+  const parentNames = $("task-detail-parent-names");
+  parentNames.replaceChildren();
+  hide($("task-detail-parents"), parents.length === 0);
+  for (const { id, title } of parents) {
+    const button = element("button", "detail-link", parentNames);
+    button.type = "button";
+    button.textContent = title;
+    button.addEventListener("click", () => {
+      const node = (listView ? listCards : taskCards).get(id)?.node;
+      if (!node) return;
+      selectTask(id, false);
+      node.focus({ preventScroll: true });
+      node.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+  }
+
+  const results = $("task-detail-result-links");
+  results.replaceChildren();
+  hide($("task-detail-results"), links.length === 0);
+  for (const { url, label } of links) {
+    const link = element("a", "detail-link", results);
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = label;
+  }
+}
+
 function showTask(scroll = false) {
   const task = tasksById.get(selectedTask);
   const detail = $("task-detail");
@@ -212,22 +305,21 @@ function showTask(scroll = false) {
   text($("task-detail-title"), task.title);
   text($("task-detail-state"), statuses[tone(task)]);
   note($("task-detail-reason"), task.reason);
-  const parents = task.parents.map((id) => tasksById.get(id)?.title).filter(Boolean);
-  hide($("task-detail-parents"), parents.length === 0);
-  text($("task-detail-parent-names"), parents.join(" · "));
+  showTaskLinks(task);
   if (scroll) {
     detail.scrollIntoView({ block: "nearest" });
     reveal(detail);
   }
 }
 
-function selectTask(id) {
+function selectTask(id, scroll = true) {
+  closeTaskPreview();
   selectedTask = id;
   for (const [key, card] of [...taskCards, ...listCards]) {
     attribute(card.node, "aria-pressed", String(key === id));
   }
   paintEdges();
-  showTask(true);
+  showTask(scroll);
   edges.filter((edge) => edge.from === id || edge.to === id).slice(0, 6).forEach((edge, index) => {
     sendSignal(edge, false, index * 65);
   });
@@ -374,6 +466,7 @@ function updateTaskList() {
 }
 
 function resetGraph() {
+  closeTaskPreview();
   selectedTask = null;
   topology = null;
   zoom = null;
@@ -434,10 +527,12 @@ function selectRun(id) {
   if (listView) updateTaskList();
   paintEdges();
   showTask();
+  drawTaskPreview();
   if (changed) reveal($("workspace").querySelector(".run-summary"));
 }
 
 $("view-switch").addEventListener("click", () => {
+  closeTaskPreview();
   listView = !listView;
   hide(viewport, listView);
   hide($("zoom-controls"), listView);
@@ -460,6 +555,15 @@ $("zoom-fit").addEventListener("click", () => {
 $("zoom-in").addEventListener("click", () => changeZoom(1.25));
 $("zoom-out").addEventListener("click", () => changeZoom(.8));
 new ResizeObserver(() => applyZoom()).observe(viewport);
+preview.addEventListener("pointerenter", () => window.clearTimeout(previewTimer));
+preview.addEventListener("pointerleave", leaveTaskPreview);
+window.addEventListener("scroll", (event) => {
+  if (event.target !== preview) closeTaskPreview();
+}, { capture: true, passive: true });
+window.addEventListener("resize", closeTaskPreview);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && previewTarget) closeTaskPreview();
+});
 
 window.graphDashboard = (nextVersion, state) => {
   live = state.live !== false;
@@ -499,6 +603,7 @@ function poll() {
 
 document.addEventListener("visibilitychange", () => {
   window.clearTimeout(pollTimer);
+  if (document.hidden) closeTaskPreview();
   document.documentElement.classList.toggle("live-motion", live && !document.hidden);
   if (document.hidden) document.getAnimations().forEach((motion) => motion.cancel());
   if (!document.hidden) poll();
