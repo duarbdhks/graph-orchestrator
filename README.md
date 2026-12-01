@@ -56,6 +56,10 @@ The parent uses the tools available in the host, including subagents where suppo
 
 ## View a run
 
+![Local dashboard showing two projects, a four-task dependency graph, and a run waiting for a shared file.](assets/graph-orchestrator-dashboard.webp)
+
+In this live capture from a two-session Codex test, one run has completed three of four tasks. The other is waiting for the file being updated.
+
 From the directory containing `SKILL.md`, start the viewer:
 
 ~~~bash
