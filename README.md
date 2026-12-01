@@ -76,26 +76,17 @@ On Codex, graph tiers stay in the plan. Subagents spawn as `default` with an exp
 
 ## View a run
 
-Pass a run directory created by `scripts/run_graph.py init` to see its dependency levels and item states.
+Pass a run directory created by `scripts/run_graph.py init` to see its progress, blockers, and dependency graph in Chrome.
 
 ```bash
 python3 scripts/view_run.py /path/to/run --once
 python3 scripts/view_run.py /path/to/run --watch
 ```
 
-Watch mode checks for changes every 250 ms and keeps the last readable snapshot visible if a read fails. Press Ctrl+C to exit. Use `--once` to print the full graph if it exceeds the terminal height.
-
-For runs started with `--shared`, open the project and session list or
-select a registered run directly.
-
-```bash
-python3 scripts/view_run.py --watch
-python3 scripts/view_run.py --run "$run_id" --once
-```
-
-In the list, enter a run ID or unique prefix. Type `back` to return to the
-list, `n` or `p` to page, and `q` to exit. The list shows observed slot
-usage and running, completed, failed, waiting, or unknown status.
+Open the printed HTML file in Chrome. `--once` writes a snapshot. Keep
+`--watch` running in the foreground for live updates and press Ctrl+C to
+stop it. The browser reads a local display file while the publisher reads
+the original Plan and Ledger. The viewer does not write to either source.
 
 ## Repo structure
 

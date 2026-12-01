@@ -282,6 +282,7 @@ Set `schema_version` to `2`. Each node `id` is a unique, concrete item ID and ca
 }
 ```
 
+- Use `goal` for the run's display title and each node's `description` for its task name. A non-blank v1 goal carries through import.
 - `executor` defaults to `subagent` and accepts `inline`. `tier` defaults to `standard` and accepts `fast` and `strongest`.
 - `requires`, `reads`, `writes`, and `resources` default to empty arrays. The last three contain non-blank, trimmed, printable strings. A node lists each resource once. IDs and the optional `batch` label use the same string rules. `description` is optional text.
 - `gates` defaults to an empty array. Each `verify` or `approval` gate names a known `before` node. Each pair of gate type and target is unique. An `approval` target must use the `inline` executor.
