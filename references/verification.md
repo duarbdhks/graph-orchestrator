@@ -50,6 +50,25 @@ If a retry changes a route, recalculate the affected expected IDs and phase proj
 
 If it still cannot pass, give the user the failure report. Do not ship output you know is flawed.
 
+### File-backed recovery
+
+Use the [local events](execution-contract.md#optional-local-state) for a
+file-backed run. Pause new dispatch on stop. Keep any existing reservation
+until the parent can match the child, the current attempt and its effects.
+An elapsed timer or an inaccessible child does not establish release.
+
+For a new driver, check the current Run ID, revision, ledger and prior
+owner. Record takeover after confirming the prior driver is stopped. The
+next epoch rejects stale steps. Reconcile held reservations from exact host
+observations and assigned files. Resume independent work when resources
+permit.
+
+An amendment checks the candidate graph before publication. It resets
+changed nodes and their consumers in both the old and new graphs, and
+clears their gate evidence. Affected reservations must settle and release
+first. Successful independent files stay current. A retry preserves the
+attempt counter and uses a new output path.
+
 ## Who runs it
 
 Prefer host commands and the validator scripts for stage 1. For stages 2 and 3, a fresh-context subagent if the host has one; otherwise a separate inline pass that is not looking at the synthesis. Use `fast` for independent verification and sampling. Keep `strongest` for a separate final judge after verification.

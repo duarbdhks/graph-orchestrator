@@ -179,6 +179,11 @@ renaming a temporary file in the same directory.
 | `refused` | `reservation_id` and `error` for a confirmed call that never started a child. Set `capacity: true` for a capacity refusal. |
 | `uncertain` | `reservation_id` and `error` if start or termination cannot be confirmed. Hold its reservations and report the evidence gap. |
 | `gate` | `before`, `kind` (`verify` or `approval`), `verdict` and an `evidence` reference. Approval follows verification for the same inputs. |
+| `amend` | `expected_revision` from the current ledger header and the proposed v2 `plan`. |
+| `retry` | `expected_revision` and a non-empty array of affected `items`. |
+| `pause`, `resume` | Stop or reopen new reservations for this run. |
+| `takeover` | A step with this event alone. Provide `new_owner` and an `evidence` reference that establishes the prior driver's stop. Use the last owner and epoch for the request, then use the new owner and epoch for subsequent steps. |
+| `reconcile` | `reservation_id`, host `evidence` and `outcome` (`not_started`, `running`, `stopped`). Supply the matching `agent_id` if known. Set `closed: true` and `effects_verified: true` only with separate evidence for each release. |
 
 Use `wait_ids` and `close` for host observations. Read `waiting` and
 `reconcile` to diagnose blocked work. The run retains a closed child's write
@@ -186,3 +191,6 @@ claims until the parent verifies its effects. For a mutable checkout, use
 scoped `reads` and `writes` in the plan. Declare `@git` when an inline
 operation changes shared Git metadata. The parent checks actual effects
 before acknowledging writes or performing irreversible work.
+
+See [file-backed recovery](verification.md#file-backed-recovery) for owner
+handover, uncertain calls, and invalidation of dependent items.
