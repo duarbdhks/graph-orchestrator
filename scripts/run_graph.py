@@ -473,6 +473,12 @@ def revise(root: Path, snap: Snapshot, event: dict) -> bool:
     return True
 
 
+def awaiting_reconciliation(reservation: dict) -> bool:
+    return reservation["state"] == "uncertain" or (
+        reservation["state"] == "finished" and reservation.get("error") is not None
+    )
+
+
 def reconcile(root: Path, snap: Snapshot, nodes: dict, event: dict) -> bool:
     header, _, rows = snap
     rid = identifier(event.get("reservation_id"), "reservation ID")
@@ -480,12 +486,25 @@ def reconcile(root: Path, snap: Snapshot, nodes: dict, event: dict) -> bool:
     if reservation is None:
         return False
     identifier(event.get("evidence"), "host observation")
-    if reservation["state"] not in ("uncertain", "prepared"):
+    if reservation["state"] != "prepared" and not awaiting_reconciliation(reservation):
         raise ValueError("reservation is not awaiting reconciliation")
     outcome = event.get("outcome")
     child = event.get("agent_id")
     if reservation["agent_id"] is not None and child != reservation["agent_id"]:
         raise ValueError("host observation does not match the agent")
+    if reservation["state"] == "finished":
+        if outcome != "stopped":
+            raise ValueError("finished attempt needs a stopped observation")
+        changed = False
+        if event.get("closed") is True and reservation["slot"]:
+            reservation["slot"] = False
+            changed = True
+        if event.get("effects_verified") is True and reservation["claims"]:
+            reservation["claims"] = []
+            changed = True
+        if not (reservation["slot"] or reservation["claims"]):
+            del header["reservations"][rid]
+        return changed
     if outcome == "not_started":
         if reservation["agent_id"] is not None or child is not None or reservation.get("operation_id") is not None:
             raise ValueError("an accepted host action needs a stopped observation")
@@ -612,9 +631,9 @@ def fold_event(root: Path, snap: Snapshot, nodes: dict, event: dict) -> bool:
         del header["reservations"][rid]
     elif event_type == "uncertain":
         reason = identifier(event.get("error"), "uncertainty reason")
-        if state == "uncertain" and reservation.get("error") == reason:
+        if awaiting_reconciliation(reservation) and reservation.get("error") == reason:
             return False
-        reservation.update(state="uncertain", error=reason)
+        reservation.update(state="finished" if state == "finished" else "uncertain", error=reason)
     elif event_type == "complete":
         if state == "finished":
             return False
@@ -719,6 +738,9 @@ def allocate(root: Path, snap: Snapshot, ready: list, limit: int, other=()) -> t
     slots = sum(res["slot"] for res in occupied)
     inlines = any(res["executor"] == "inline" for res in occupied)
     limits = {rule["resource"]: rule["limit"] for rule in plan["constraints"] if rule["type"] == "concurrency"}
+    write_locks = path_claims({
+        "reads": [], "writes": [rule["resource"] for rule in plan["constraints"] if rule["type"] == "write_lock"],
+    }, header)
     usage = Counter(name for res in occupied for name in res["resources"])
     consumers = {key: set() for key in rows}
     for successor in plan["nodes"]:
@@ -738,6 +760,8 @@ def allocate(root: Path, snap: Snapshot, ready: list, limit: int, other=()) -> t
             blocked[key] = "resource limit"
             continue
         claims = path_claims(node, header)
+        claims += [lock for lock in write_locks if lock not in claims and
+                   any(claim["write"] and conflicts(lock, claim) for claim in claims)]
         holder = next((owner for claim in claims for held, owner in paths if conflicts(claim, held)), None)
         if holder is not None:
             blocked[key] = f"path held by {holder}"
@@ -859,8 +883,9 @@ def step(root: Path, request: dict) -> dict:
     return {
         **receipt(root, header), "dispatch": dispatches, "waiting": {**waiting, **blocked},
         "wait_ids": [entry["agent_id"] for entry in active.values() if entry["state"] == "attached"],
-        "close": {rid: entry["agent_id"] for rid, entry in active.items() if entry["state"] == "finished" and entry["slot"]},
-        "reconcile": {rid: entry["error"] for rid, entry in active.items() if entry["state"] == "uncertain"},
+        "close": {rid: entry["agent_id"] for rid, entry in active.items()
+                  if entry["state"] == "finished" and entry["slot"] and not awaiting_reconciliation(entry)},
+        "reconcile": {rid: entry["error"] for rid, entry in active.items() if awaiting_reconciliation(entry)},
         "operations": {rid: entry["operation_id"] for rid, entry in active.items() if entry.get("operation_id")},
     }
 
@@ -907,9 +932,13 @@ def main(argv=None) -> int:
             request = json.load(sys.stdin) if args.request == "-" else read_json(Path(args.request))
             out = step_with_wait(args.run_root, request, args.wait)
         else:
-            snap = load_snapshot(args.run_root)
+            root = args.run_root.resolve()
+            snap = load_snapshot(root)
             for node in snap.plan["nodes"]:
                 row = snap.items[node["id"]]
+                if row["status"] == "done" and not valid_output(root, row):
+                    row = {**row, "status": "failed", "output_ref": None, "evidence_refs": [],
+                           "error": "current result missing or digest mismatch"}
                 fields = ("item_id", "status", "attempt", "output_ref", "evidence_refs", "error")
                 print(json.dumps({**{field: row[field] for field in fields},
                                   "input_refs": [ref["path"] for ref in row["input_refs"]]}))
