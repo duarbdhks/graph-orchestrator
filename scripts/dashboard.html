@@ -171,9 +171,15 @@
     }
 
     #notice {
-      margin: 0 0 1rem;
+      position: fixed;
+      z-index: 2;
+      inset-block-end: 1rem;
+      inset-inline-end: 1rem;
+      max-inline-size: min(22rem, calc(100% - 2rem));
+      margin: 0;
       padding: .625rem .875rem;
       border-inline-start: 2px solid var(--amber);
+      border-radius: .25rem;
       color: var(--amber);
       background: #fff2df;
     }
