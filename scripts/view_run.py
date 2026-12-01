@@ -21,6 +21,7 @@ from run_graph import (
 
 
 REFRESH_SECONDS = 0.25
+IDLE_REFRESH_SECONDS = 0.75
 UNKNOWN = "작업 상태를 확인할 수 없습니다."
 READ_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, OverflowError)
 
@@ -82,6 +83,8 @@ def project_run(root: Path, snapshot: Snapshot, now: float) -> tuple[dict, float
             reason = "진행에 필요한 조건을 충족하지 못했습니다."
         elif row["status"] == "running" and reservation.get("state") == "attached":
             state, reason = ("running", "") if fresh else ("unknown", UNKNOWN)
+        elif row["status"] == "running" and reservation.get("executor") == "inline":
+            state, reason = ("assigned", "") if fresh else ("unknown", UNKNOWN)
         elif waiting.get(key, "").startswith("gate:"):
             reason = "검증 또는 승인을 기다리고 있습니다."
         elif key in waiting:
@@ -102,6 +105,8 @@ def project_run(root: Path, snapshot: Snapshot, now: float) -> tuple[dict, float
     elif any(task["state"] == "running" for task in tasks):
         state = "running"
         reason = "완료하지 못한 작업이 있습니다." if any(task["state"] == "failed" for task in tasks) else ""
+    elif any(task["state"] == "assigned" for task in tasks):
+        state, reason = "assigned", ""
     else:
         state = "waiting"
         reason = "" if ready_ids else next((task["reason"] for task in tasks if task["reason"]), "")
@@ -270,7 +275,7 @@ def publish(read, watch: bool) -> Path:
     while True:
         snapshot = read()
         if snapshot != previous:
-            state = json.dumps(snapshot, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+            state = json.dumps({**snapshot, "live": watch}, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
             version = digest(state.encode("utf-8"))
             atomic_write(folder / "dashboard-data.js", f'window.graphDashboard("{version}",{state});\n'.encode("utf-8"))
             if previous is None:
@@ -278,7 +283,12 @@ def publish(read, watch: bool) -> Path:
             previous = snapshot
         if not watch:
             return page
-        time.sleep(REFRESH_SECONDS)
+        active = any(
+            run["state"] in ("running", "waiting", "assigned")
+            or any(task["state"] == "running" for task in run["nodes"])
+            for run in snapshot["runs"]
+        )
+        time.sleep(REFRESH_SECONDS if active else IDLE_REFRESH_SECONDS)
 
 
 def main(argv=None) -> int:

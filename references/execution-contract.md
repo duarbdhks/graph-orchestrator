@@ -35,9 +35,16 @@ Before recording the classifier as `done`, the parent validates its item file, r
 
 Expand only the selected continuation. Bind the common join's `requires` to the selected outputs it reads. An explicitly empty continuation makes the join require the classifier and read its evidence. Fix the expected IDs for the affected join or gate from the selected path, then refresh the phase projection and readiness. Apply the same gates to the selected path.
 
+For a ledger-backed run with an unresolved route, leave its continuations and
+join out of the initial v2 Plan. Record an invalid route as `complete` with
+`error`. For a valid route, use `amend` to add the selected path, join, and
+applicable gates before reserving those nodes.
+
 ## Artifact layout
 
-Default root is workspace-relative. If the host already provides an artifact directory, use that as the root and keep the rest of the layout.
+For ledger-backed runs, use the root and exact item paths returned by the
+[local CLI](#local-runs). For host-only runs, use a supplied host artifact
+directory or the workspace-relative root below.
 
 ```text
 artifacts/graph-orchestrator/<run-id>/
@@ -140,36 +147,71 @@ At fan-in, use the expected IDs from the active plan and the ledger rows for tha
 
 If `scripts/validate-results.py` is available, validate the expected IDs and JSONL built from the current item files. Otherwise, verify those IDs and item shapes directly. For required scopes, use the success check in `references/verification.md`.
 
-## Optional local state
+<a name="optional-local-state"></a>
 
-Use `scripts/run_graph.py` for an explicit, file-backed run. It needs Python 3.9+
-and local POSIX file locks. The parent still makes the native calls in
-[`codex-spawn.md`](codex-spawn.md). Use one stable session key for all runs
-driven by that parent. Use an owner key for the current driver of this run.
+## Local runs
+
+Actual DAG runs use `scripts/run_graph.py` on hosts that can run the bundled
+scripts with Python 3.9+ and local POSIX file locks. Initialize in shared mode
+by default. For an explicitly private run, omit `--shared` and use the same
+ledger procedure. If the host lacks the local capabilities, report the missing
+capability and use the host-only procedure. On a supported host, a failed
+validation or `init` blocks dispatch until resolved.
+
+After bounded recon, prepare a [v2 Plan](plan-schema.md#execution-plans-v2)
+with `schema_version: 2`, concrete item IDs, and the applicable constraints
+and gates. Choose a unique, absolute `run_root` under
+`~/.local/state/graph-orchestrator/artifacts/<unique-id>` for each run. Create
+the directory with owner-only access (`0700`, using `umask 077`), check that
+its resolved path is outside the target checkout, and save `plan.json` there.
+Set `project_root` to the canonical root of the actual checkout or linked
+worktree, or to the resolved project directory for non-Git work.
+
+Use one stable `session_id` across all runs and projects driven by the same
+parent. Use the host's parent session ID when available, such as
+`CODEX_THREAD_ID` on Codex. Otherwise generate one ID once and retain it
+for the parent. Choose a stable `owner` key for the current driver of this
+run. From the skill directory, validate and initialize before dispatching any
+node, including inline nodes.
 
 ```sh
-python3 scripts/run_graph.py init plan.json --session-id session-1 --owner parent-1
-python3 scripts/run_graph.py step <run-root> request.json
-python3 scripts/run_graph.py export-ledger <run-root>
+python3 scripts/validate-plan.py --strict-dependencies "$run_root/plan.json" &&
+  python3 scripts/run_graph.py init "$run_root/plan.json" --shared \
+    --run-root "$run_root" --project-root "$project_root" \
+    --session-id "$session_id" --owner "$owner"
 ```
 
-`init` prints the run root, run ID, epoch, and sequence. It writes a validated
+Retain the successful `init` receipt (`run_root`, `run_id`, `session_id`,
+`owner_epoch`, `seq`, `lifecycle`) and the owner key. `init` writes a validated
 plan revision under `plans/` and an atomic `ledger.jsonl` snapshot. The first
-row is versioned run metadata. Each following row is an item. The same
-definition and owner can retry an explicit `--run-root`. Use
-`--item-ids items.json` when a legacy cardinality needs concrete IDs.
+row is versioned run metadata. Each following row is an item. Retry `init`
+with the same explicit root, Plan, checkout, session, owner, and mode. Use
+the receipt's generated `run_id` for `step`. For legacy v1 imports, use
+`--item-ids items.json` when a group needs concrete IDs.
+
+Use the receipt's `run_root` for the commands below.
+
+```sh
+python3 scripts/run_graph.py step "$run_root" request.json
+python3 scripts/run_graph.py export-ledger "$run_root"
+```
+
 `export-ledger` projects the active items in the old row format and reports
 an unavailable or changed success artifact as failed in that projection.
 
 Every step takes `run_id`, `owner`, `owner_epoch`, `expected_seq`, and an
-`events` array. Copy the sequence from the last receipt. The optional
-`limit` caps subagents. `reserve: false` applies observations without
-returning new work. A step commits before returning `dispatch` entries.
-Only dispatch reservations from that successful reply. Each entry gives the
-work directory, tier, input refs and exact output paths. Failed or uncertain
-calls retain their assigned paths. Reuse the assigned paths only for that
-attempt. Use absolute paths in the child brief and publish the item by
-renaming a temporary file in the same directory.
+`events` array. Set `expected_seq` to `seq` from the latest receipt and copy
+its `owner_epoch`. Use an empty `events` array when there are no observations.
+The optional `limit` caps subagents. A zero limit still allows inline work.
+`reserve: false` applies observations
+without returning new work. A step commits before returning `dispatch` entries.
+Use only those reservations for both inline and child work. Each entry gives
+`reservation_id`, `workdir`, `executor`, `tier`, and the exact `input_refs`
+and `artifact_ref` for each item. The parent makes the native host calls and
+uses [`codex-spawn.md`](codex-spawn.md) for Codex routing. Failed or uncertain
+calls retain their assigned paths. Reuse the assigned paths only for that attempt.
+Use absolute paths in the child brief and publish the item by renaming a
+temporary file in the same directory.
 
 | Event `type` | Required evidence or inputs |
 | --- | --- |
@@ -198,11 +240,9 @@ handover, uncertain calls, and invalidation of dependent items.
 
 ### Shared runs on this machine
 
-Add `--shared` to `init` to register the run in
-`~/.local/state/graph-orchestrator/`. Use the same session ID across this
-parent's projects. Use distinct run IDs and independent artifact roots.
-For a linked worktree, set `--project-root` to its actual checkout. The
-dispatch entries carry the working directory to give each child.
+`init --shared` registers the run in `~/.local/state/graph-orchestrator/`.
+See [View a run](../README.md#view-a-run) for the shared dashboard and
+per-run viewer.
 
 The registry's `runs/open/` and `runs/history/` entries contain run identity
 and a ledger location. The ledger binds its registry. Admission counts live

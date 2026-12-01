@@ -818,7 +818,7 @@ def step(root: Path, request: dict) -> dict:
     root = root.resolve(strict=True)
     if not isinstance(request, dict) or not isinstance(request.get("events", []), list):
         raise ValueError("step requires an object with an events array")
-    limit = min(8, number(request.get("limit", 2), "limit", 1))
+    limit = min(8, number(request.get("limit", 2), "limit"))
     reserve = request.get("reserve", True)
     if type(reserve) is not bool:
         raise ValueError("reserve must be a boolean")

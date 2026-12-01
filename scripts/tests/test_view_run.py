@@ -55,6 +55,8 @@ class DashboardTests(unittest.TestCase):
     def test_running_writes_change_progress_without_mutating_the_ledger(self):
         initial = observe(self.run)
         job, = self.tick()["dispatch"]
+        assigned = observe(self.run, initial).view
+        self.assertEqual((assigned["state"], assigned["nodes"][0]["state"]), ("assigned", "assigned"))
         item, = job["items"]
         Path(item["artifact_ref"]).write_text(json.dumps({"item_id": "group-key", "status": "ok",
             "findings": [], "evidence": [], "confidence": "high", "errors": []}), encoding="utf-8")
@@ -78,16 +80,23 @@ class DashboardTests(unittest.TestCase):
     def test_publish_copies_assets_and_writes_only_the_derived_snapshot(self):
         output = self.base / "dashboard"
         output.mkdir()
+        data_path = output / "dashboard-data.js"
         ledger = (self.run / "ledger.jsonl").read_bytes()
         view = observe(self.run).view
         view["title"] = '</script><img onerror="alert(1)">'
         with patch("view_run.tempfile.mkdtemp", return_value=str(output)), redirect_stdout(StringIO()):
             page = publish(lambda: {"runs": [view]}, False)
+            once = data_path.read_text(encoding="utf-8")
+            with patch("view_run.time.sleep", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                publish(lambda: {"runs": [view]}, True)
         self.assertEqual(page, output / "dashboard.html")
         self.assertTrue((output / "dashboard.js").is_file())
-        data = (output / "dashboard-data.js").read_text(encoding="utf-8")
+        data = data_path.read_text(encoding="utf-8")
         self.assertTrue(data.startswith('window.graphDashboard("'))
-        self.assertEqual(json.loads(data[data.index(",") + 1:-3])["runs"][0]["title"], view["title"])
+        once_payload, watch_payload = (json.loads(js[js.index(",") + 1:-3]) for js in (once, data))
+        for payload, watch in ((once_payload, False), (watch_payload, True)):
+            self.assertIs(payload.get("live"), watch)
+        self.assertEqual(once_payload["runs"][0]["title"], view["title"])
         self.assertEqual((self.run / "ledger.jsonl").read_bytes(), ledger)
 
     def test_shared_view_reports_a_real_path_blocker_and_tracks_release(self):

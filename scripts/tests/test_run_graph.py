@@ -71,6 +71,13 @@ class RunCase(unittest.TestCase):
 
 
 class DispatchTests(RunCase):
+    def test_zero_child_slots_still_allow_inline_work(self):
+        self.initialize(plan(node("child"), node("local", executor="inline")))
+        result = self.tick(limit=0)
+        job, = result["dispatch"]
+        self.assertEqual(job["items"][0]["item_id"], "local")
+        self.assertEqual(result["waiting"], {"child": "subagent slots"})
+
     def test_cli_refills_only_after_current_result_and_close(self):
         source = self.base / "plan.json"
         source.write_text(json.dumps(plan(node("a"), node("b"), node("c", "a"))))
