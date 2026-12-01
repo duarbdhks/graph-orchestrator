@@ -17,9 +17,7 @@ Give an agent a big task ("audit these 60 files", "research these 30 companies")
 1. **Context burns linearly.** By item 40, the context window is full of items 1 through 39. The first fifteen items get careful treatment, the last twenty get a sentence each. You won't notice, because the output still *looks* complete.
 2. **Independent work runs sequentially.** Most "and then"s in a plan are narration, not dependency. The steps could have fanned out. Instead they queue.
 
-The fix isn't a bigger context window. It's structure: a dependency graph, executed in phases, with results written to artifacts, a ledger that names gaps, and gates that catch problems before they ship.
-
-The graph is the contract. Phases are a derived schedule. The skill designs topology; the host runs it.
+Workers write item results to artifacts. The parent checks the ledger and gates before dispatch. Each validated completion can make its consumers ready while unrelated work is still running. Phases show the graph's topological levels for review.
 
 ## What a run looks like
 
@@ -68,13 +66,13 @@ See the `description` field in `SKILL.md`. That is the only trigger list.
 
 It deliberately does not trigger on everything. A five-step task where each step genuinely feeds the next is a chain, and drawing it as a graph adds nothing.
 
-## What it doesn't do
+## Host tools
 
-There's no scheduler underneath a skill. It's instructions the model reads. Parallelism comes from the host's subagent tool when one exists; the skill decides *what* fans out, the environment runs it.
+The parent uses the available host tools to run ready nodes. It can use batch returns or execute inline when child tools are limited. See the [execution contract](references/execution-contract.md).
 
-`scripts/` are contract checkers, not a runner. They do not execute the graph. If you have your own runner, [`references/plan-schema.md`](references/plan-schema.md) defines a JSON plan format you can feed it — the same model as the markdown graph, for handoff only.
+The scripts validate plans and item results. The [JSON plan schema](references/plan-schema.md) describes the format for external handoff.
 
-On Codex, graph tiers still stay in the plan. Subagents spawn as `default` with an explicit model and effort. The forbidden profiles are in [`references/codex-spawn.md`](references/codex-spawn.md).
+On Codex, graph tiers stay in the plan. Subagents spawn as `default` with an explicit model and effort. See the [Codex spawn mapping](references/codex-spawn.md).
 
 ## Repo structure
 

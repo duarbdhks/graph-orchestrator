@@ -2,7 +2,7 @@
 
 Read this when a plan is unusually large, or when diagnosing why a previous run degraded.
 
-Trigger conditions live in `SKILL.md`'s description. Size the graph after recon. A four-module request with independent work can fit one parallel phase and a join.
+Trigger conditions live in `SKILL.md`'s description. Size the graph after recon. Four independent modules can share a fan-out and a join.
 
 ## Contents
 
@@ -66,6 +66,8 @@ Phase 5 (verify)       deterministic → semantic → sample; see references/ver
 Phase 6 (inline)       draft_plan from priorities and verification findings
 ```
 
+These phases show topological levels. `cluster` needs the full `classify_handler` group. When a join layer needs only a subset, give it those exact inputs so it can start as soon as they validate. See the [execution contract](execution-contract.md).
+
 Layer fan-in at 20 to 30 items. A 60-item group is two layers (60 → 3 → 1), not one synthesis over sixty files.
 
 ### What the naive version looks like
@@ -90,11 +92,11 @@ Layer fan-in at 20 to 30 items. A 60-item group is two layers (60 → 3 → 1), 
 
 **Top-N verification bias.** Symptom: Critical/High look solid; Low/Medium are systematically wrong. Cause: only the loudest findings were re-derived. Fix: three-stage verification in `references/verification.md`.
 
-**Plan drift.** By phase 4 you're working from a mental model that no longer matches the graph. Symptom: work that doesn't feed anything downstream. Fix: restate the phase's `requires` in one line at each boundary.
+**Phase barrier.** A consumer of a quick branch sits idle while an unrelated child runs. Recheck the exact inputs and gates after each observed completion and fill available slots.
 
 **Over-planning.** Four sequential steps can run inline. Use a formal graph for meaningful fan-out, a large join, or a repeatable decision with known routes that skip work.
 
-**Batch abandonment.** One item errors and the whole phase halts, discarding completed work. Fix: record the failure, continue, report it at consolidation.
+**Batch abandonment.** One item fails and the parent discards the successes. Record the failure, block its consumers, and continue ready work.
 
 ---
 
@@ -106,9 +108,9 @@ These numbers size a run after the skill is already in context. They are not tri
 |---|---|
 | < 6 subtasks with linear dependencies | Run inline after checking dependencies. |
 | Repeatable decisions with a shared completion check | Classify inline, execute the selected path, and run the check. |
-| A few independent items with real fan-out (e.g. 4 modules) | Short graph: one parallel phase plus join. Not a 12-node DAG. |
+| A few independent items with real fan-out (e.g. 4 modules) | Use a short graph with one fan-out and a join. |
 | 6-30 items | Single fan-out, single fan-in. Plan fits in a short block. |
-| 30-100 items | Batch the fan-out (20-25 per batch). Two-layer fan-in. |
+| 30-100 items | Batch short independent work where it fits. Use two-layer fan-in. |
 | 100+ items | Three-layer fan-in. Ask whether all items need individual treatment, or a sample plus a targeted sweep answers better. |
 
 A request to "analyze all 400 files" is often better served by analyzing 40 representative ones, forming a hypothesis, and then checking the hypothesis across the rest. Propose this when the full sweep looks disproportionate. Say so. Do not quietly sample.

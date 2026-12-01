@@ -12,7 +12,7 @@ description: >
 
 # Graph Orchestrator
 
-Chains are narration. The graph is the contract. This skill designs topology and coupling; the host runs the schedule. There is no runner here.
+The graph defines what can run. The parent schedules ready nodes with the host's tools.
 
 ## Flow: recon → graph → execute
 
@@ -20,7 +20,7 @@ Bound recon first. When the task needs a graph, write it before deriving phases 
 
 Stop recon when you have the item list or a deterministic way to list items, the shared resources (middleware, APIs, common schemas, shared files), the write targets that need a lock, and the rubric plus worker output shape. You may read a shared resource once to paste it as worker context. Keep recon to those inputs.
 
-Confirm during recon where parallel work saves time, layered fan-in preserves coverage, or known routes skip work. Run a linear chain inline after a reads-output check. Four independent modules can share one parallel phase and a join. See `references/best-practices.md` for sizing after load.
+Confirm during recon where parallel work saves time, layered fan-in preserves coverage, or known routes skip work. Run a linear chain inline after a reads-output check. Four independent modules can share a fan-out and a join. See `references/best-practices.md` for sizing after load.
 
 ## Graph model
 
@@ -36,9 +36,7 @@ A rate limit is width, not a reason to sequence A before B. Two writers of the s
 
 If you find no constraints and no gates, write `none`. Silence usually means the check was skipped.
 
-Before dispatch, require a current, valid ledger `done` output for every `requires` entry and a pass for every applicable gate. Fan-in joins expected IDs with current results. Report gaps and failures even when dependent work is blocked.
-
-For a conditional graph, declare the classifier and its allowed `route` values in the plan. Resolve the route before dispatch and derive the phases and expected IDs for the selected path. Use the routing procedure in `references/execution-contract.md`.
+For a conditional graph, declare the classifier and its allowed `route` values in the plan. Dispatch the selected continuation after validating the classifier result. Use the routing procedure in `references/execution-contract.md`.
 
 ### reads-output
 
@@ -56,7 +54,7 @@ Draft recommendations           needs clusters  → depends on clustering
 
 ## Output format
 
-Use this format for a formal graph. Derive phases from the active graph before dispatch.
+Use this format for a formal graph. Project phases from the active graph for review.
 
 ```markdown
 ## Goal
@@ -73,12 +71,12 @@ Use this format for a formal graph. Derive phases from the active graph before d
 - routes: [classifier, allowed route values and continuations, if applicable]
 
 ## Phases
-[Derived schedule. Independent nodes share a phase.]
+[Topological levels of the active graph.]
 **Phase 1 - parallel (N items, batches of M)**
 - [what runs, why independent, which constraint caps width]
 
-**Phase 2 - depends on Phase 1**
-- [what runs, which output it consumes]
+**Phase 2 - consumes specific outputs**
+- [what runs and which producer IDs it requires]
 
 ## Artifacts
 [Root and ledger path.]
@@ -99,25 +97,28 @@ Read `references/execution-contract.md` before fan-out or routing. Workers write
 
 ## Execute
 
-The host runs the schedule. This skill does not.
+Schedule the completion frontier using the readiness rules in `references/execution-contract.md` for both subagent and inline work.
 
-**Subagent fan-out.** When the host has a subagent tool, dispatch independent items as parallel subagents in one turn. Each child gets pasted shared context, its slice, the output path, and the contract shape. Fresh context per slice: item 47 must not carry items 1–46. Cap width at the binding constraint. Batch small items per subagent.
+1. Find pending nodes in the active graph with all `requires` satisfied and applicable gates passed. Rank them by the longest downstream `requires` path to a required output, counting nodes equally. Break ties by earliest readiness, then stable ID.
+2. Fill available slots in that order. Apply the tightest declared, policy, or known host cap. Skip candidates with a binding constraint and consider the next candidate. Reserve a slot and the write paths before each dispatch. The parent can run one inline node at a time under the same resource constraints.
+3. When nothing else fits, wait for any active child if the host supports it. On each observed completion, validate and record the current item results, apply any route or gate verdict, and confirm release of the child's slot as the host requires. Recompute readiness and fill available slots before waiting again, including for consumers in a later phase.
+4. When the host returns only whole batches, recompute readiness on each batch return. Without usable subagent tools, batch independent tool calls or execute inline and report the fallback used. If no work can advance, report the blocking inputs, gates, or reservations.
 
-**Inline batching.** No subagent tool, or items too small / too entangled with shared context: independent tool calls in one turn.
+Give each subagent fresh context, its slice, the necessary input refs, and the assigned output paths and contract. Batch 2–4 short items that share inputs, write scope, and role when no consumer needs an earlier result. Keep an item file for every ID.
 
 Always inline: recon, the reads-output audit, final synthesis and prioritization, any irreversible action.
 
-Map item results to ledger statuses per the execution contract. At each phase boundary, restate the `requires` the phase consumes. When a required output fails, block its consumers and continue independent work. Use the recovery procedure in `references/verification.md` for failed checks and partial reruns.
+When a required output fails, block its consumers and continue independent work. Use the recovery procedure in `references/verification.md` for failed checks and partial reruns.
 
 When the host can assign a model tier, match the tier to the node: `fast` for mechanical checks and independent verification, `standard` for per-item work, `strongest` for final judgment after verification. Keep `tier` as a plan field. Do not use a semantic agent type to pick a model.
 
 On Codex, spawn with `agent_type="default"` and set `model` plus `reasoning_effort` explicitly. Mapping: `references/codex-spawn.md`.
 
-If `scripts/validate-results.py` exists, run it at each fan-in on the item JSONL, not the ledger. If it doesn't, do the expected-vs-received check from the ledger.
-
 ## Fan-in
 
 Layer large joins using `references/best-practices.md`. Carry paths, quantities, names, and evidence through each layer. Reconcile the planned IDs, ledger, and item files. Report how many results arrived, how many succeeded, and the IDs of missing, failed, or blocked items. A log of failures can be part of a partial report. Apply the deterministic checks before semantic verification.
+
+If `scripts/validate-results.py` exists, run it at each fan-in on the current item JSONL. Require `--require-ok` for scopes that require every ID to succeed. Otherwise check the expected IDs and item files directly.
 
 Degraded run? `references/best-practices.md` — `flatten`, `phantom parallelism`, `context stuffing`, `constraint→edge`, phases with no graph.
 
@@ -131,9 +132,8 @@ Anything irreversible or outward-facing (sending, deploying, deleting, writing t
 
 - `then` is narration. Only `requires` when B actually reads A's output.
 - Three couplings. The data edge is `dependency` only.
-- The graph is the contract. Phases are a derived schedule. No phases from a blank map.
+- Derive phases from the graph. Schedule from validated completions and open gates.
 - Shared state is artifacts and `ledger.jsonl`, not context. Two writers of one path: `write_lock`.
-- This skill designs topology. The host runs parallelism. Do not invent a runner.
 - Name gaps at fan-in and keep failure local to the affected path. Re-plan when the same failure class returns twice or the graph is wrong.
 - Omit rather than fabricate. No field unless something enforces it.
 - Codex spawn uses `agent_type="default"` plus an explicit model and effort. Open the Forbidden section of `references/codex-spawn.md` before a Codex spawn. Do not choose a model with a semantic agent type.
