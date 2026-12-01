@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import math
 from pathlib import Path
@@ -12,7 +13,11 @@ import tempfile
 import time
 from typing import NamedTuple
 
-from run_graph import Snapshot, atomic_write, dependencies, digest, frontier, graph_order, load_snapshot, valid_output
+import run_registry
+from run_graph import (
+    Snapshot, atomic_write, awaiting_reconciliation, conflicts, declared_write_locks,
+    dependencies, digest, frontier, graph_order, load_snapshot, path_claims, valid_output,
+)
 
 
 REFRESH_SECONDS = 0.25
@@ -65,7 +70,7 @@ def project_run(root: Path, snapshot: Snapshot, now: float) -> tuple[dict, float
         levels[key] = 1 + max((levels[parent] for parent in parents), default=-1)
         row, reservation = rows[key], reservations.get(key, {})
         state, reason = "waiting", ""
-        if reservation.get("state") == "uncertain" or (reservation.get("state") == "finished" and reservation.get("error")):
+        if reservation and awaiting_reconciliation(reservation):
             state, reason = "unknown", UNKNOWN
         elif row["status"] == "done":
             state = "done" if valid_output(root, row) else "unknown"
@@ -131,6 +136,130 @@ def observe(root: Path, previous: Observation | None = None, run_id: str | None 
         return Observation(stamp, prior_plan, now + 1, None, unavailable(root, previous.view if previous else None, run_id))
 
 
+def shared_blockers(record: Observation, claims: list[dict], slots_full: bool) -> dict:
+    if record.snapshot is None or record.snapshot.header["lifecycle"] != "active":
+        return record.view
+    header, plan, rows = record.snapshot
+    by_id = {node["id"]: node for node in plan["nodes"]}
+    candidates = [task for task in record.view["nodes"] if rows[task["id"]]["status"] == "pending"
+                  and task["state"] == "waiting" and not task["reason"]]
+    if not candidates:
+        return record.view
+    reasons = {}
+    try:
+        declared = declared_write_locks(plan, header)
+        for task in candidates:
+            node = by_id[task["id"]]
+            paths = path_claims(node, header, declared)
+            if any(conflicts(path, held) for path in paths for held in claims):
+                reasons[task["id"]] = "같은 파일을 사용하는 다른 작업을 기다리는 중입니다."
+            elif node["executor"] == "subagent" and slots_full:
+                reasons[task["id"]] = "실행할 자리가 비기를 기다리고 있습니다."
+    except READ_ERRORS:
+        return unavailable(Path(header["checkout"]), record.view)
+    if not reasons:
+        return record.view
+    view = {**record.view, "nodes": [
+        {**task, "reason": reasons[task["id"]]} if task["id"] in reasons else task
+        for task in record.view["nodes"]
+    ]}
+    if len(reasons) == len(candidates) and view["state"] == "waiting":
+        view["reason"] = next(iter(reasons.values()))
+    return view
+
+
+class RegistryDashboard:
+    def __init__(self, root: Path):
+        self.root = root
+        self.cache = {}
+        self.history = {}
+        self.history_stamp = None
+        self.history_check = 0
+        self.history_incomplete = False
+        self.open = {}
+        self.display = {"runs": [], "warning": "작업 상태를 확인하고 있습니다."}
+
+    def scan(self, group: str, previous: dict) -> tuple[dict, bool]:
+        try:
+            missing_ok = not self.display["runs"] and not (self.root / "runs").exists()
+            paths = list(run_registry.paths(self.root, (group,), missing_ok=missing_ok))
+        except OSError:
+            return {key: item._replace(snapshot=None, view=unavailable(self.root, item.view))
+                    for key, item in previous.items()}, True
+        records = {}
+        incomplete = False
+        for path in paths:
+            try:
+                try:
+                    ref = run_registry.read_ref(path)
+                except FileNotFoundError:
+                    sibling = "history" if group == "open" else "open"
+                    path = run_registry.ref_path(self.root, path.stem, sibling)
+                    ref = run_registry.read_ref(path)
+                location = Path(ref["run_root"]).resolve()
+                record = observe(location, self.cache.get(location), ref["run_id"])
+                if record.snapshot is not None:
+                    run_registry.match(ref, record.snapshot.header, self.root)
+                    if path.parent.name == "history" and record.snapshot.header["reservations"]:
+                        raise ValueError("history entry still has reservations")
+                else:
+                    incomplete = True
+                    if location not in self.cache:
+                        record.view.update(project=project_name(Path(ref["project_id"])),
+                                           projectKey=digest(ref["project_id"].encode("utf-8")))
+                self.cache[location] = record
+                records[ref["run_id"]] = record
+            except READ_ERRORS:
+                incomplete = True
+                old = previous.get(path.stem)
+                if old is not None:
+                    records[path.stem] = old._replace(snapshot=None, view=unavailable(self.root, old.view))
+        return records, incomplete
+
+    def read(self) -> dict:
+        directories = self.root / "runs"
+        before = (file_stamp(directories / "open"), file_stamp(directories / "history"))
+        stamp = before[1]
+        now = time.monotonic()
+        if stamp != self.history_stamp or now >= self.history_check:
+            self.history, self.history_incomplete = self.scan("history", self.history)
+            self.history_stamp, self.history_check = stamp, now + 30
+        self.open, open_incomplete = self.scan("open", self.open)
+        # A move or changed ledger can make separate reads disagree about the same instant.
+        after = (file_stamp(directories / "open"), file_stamp(directories / "history"))
+        if before != after or any(
+            file_stamp(record.plan_path.parent.parent / "ledger.jsonl") != record.stamp[0]
+            for record in self.open.values() if record.snapshot is not None
+        ):
+            return self.display
+        slots = Counter()
+        claims = []
+        for record in self.open.values():
+            if record.snapshot is None:
+                continue
+            header = record.snapshot.header
+            for reservation in header["reservations"].values():
+                slots[header["session_id"]] += int(reservation["slot"])
+                claims.extend(reservation["claims"])
+        output = {key: record.view for key, record in self.history.items()}
+        incomplete = self.history_incomplete or open_incomplete
+        for key, record in self.open.items():
+            view = record.view
+            if record.snapshot is not None and not open_incomplete:
+                session = record.snapshot.header["session_id"]
+                try:
+                    total, session_limit = run_registry.limits(self.root, session)
+                    view = shared_blockers(record, claims, sum(slots.values()) >= total or slots[session] >= session_limit)
+                except READ_ERRORS:
+                    incomplete = True
+            output[key] = view
+        result = {"runs": sorted(output.values(), key=lambda view: (view["project"], view["title"], view["id"]))}
+        if incomplete:
+            result["warning"] = "일부 작업의 상태를 확인할 수 없습니다."
+        self.display = result
+        return result
+
+
 def publish(read, watch: bool) -> Path:
     folder = Path(tempfile.mkdtemp(prefix="graph-dashboard-"))
     assets = Path(__file__).resolve().parent
@@ -154,12 +283,13 @@ def publish(read, watch: bool) -> Path:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run_root", metavar="run-root", type=Path)
+    parser.add_argument("run_root", metavar="run-root", nargs="?", type=Path)
+    parser.add_argument("--registry-root", type=Path, default=run_registry.default_root())
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", action="store_true", help="Write one dashboard snapshot (default).")
     mode.add_argument("--watch", action="store_true", help="Refresh the dashboard while this command runs.")
     args = parser.parse_args(argv)
-    root = args.run_root.resolve()
+    root = args.run_root.resolve() if args.run_root else None
     previous = None
 
     def current():
@@ -167,8 +297,9 @@ def main(argv=None) -> int:
         previous = observe(root, previous)
         return {"runs": [previous.view]}
 
+    source = current if root is not None else RegistryDashboard(args.registry_root.resolve()).read
     try:
-        publish(current, args.watch)
+        publish(source, args.watch)
     except KeyboardInterrupt:
         pass
     return 0

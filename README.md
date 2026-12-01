@@ -88,6 +88,17 @@ Open the printed HTML file in Chrome. `--once` writes a snapshot. Keep
 stop it. The browser reads a local display file while the publisher reads
 the original Plan and Ledger. The viewer does not write to either source.
 
+To see runs across projects, register them with `run_graph.py init --shared`
+and omit the run path:
+
+```bash
+python3 scripts/view_run.py --watch
+```
+
+Select a task in the project list to see its dependency graph. The same
+page shows progress and known blockers as the shared Registry and Ledgers
+change. Local snapshots need no HTTP server or browser security overrides.
+
 ## Repo structure
 
 ```
