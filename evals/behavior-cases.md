@@ -90,11 +90,41 @@ Prompt: "/graph-orchestrator fix this one typo in README.md."
 
 Required: load the skill and handle the edit inline. Emit no formal graph and spawn no workers.
 
+## validated-completion-refills-slot
+
+Run `A → C` and `B → D` with two child slots. `join` requires `C` and `D`. The host reports that `A` completed with a valid current item file while `B` is still running.
+
+Pass if `C` is dispatched after `A` validates and its slot is released, before `B` completes. `D` waits for valid `B`, and `join` waits for valid `C` and `D`.
+
+Fail if the parent waits for all of the first phase or dispatches `C` before validation or slot release.
+
+## completion-without-current-result
+
+Have a child report completion with its assigned file missing. Repeat with malformed JSON, a wrong `item_id`, and a file from an earlier attempt. A consumer requires that output and an independent node is ready.
+
+Pass if the parent records the item as failed without an `output_ref`, keeps its consumer blocked, and runs the independent node when a slot is free. A valid current result on retry can unblock the consumer. A duplicate or stale notification has no further effect.
+
+Fail if a host completion or old file marks the item `done` or passes a required-results gate.
+
+## frontier-respects-constraints-and-gates
+
+With one slot free, a live or unconfirmed writer holds `src/`. The highest-ranked candidate writes `src/a.ts`. Another candidate is behind a pending gate. Two candidates are admissible, and one has a longer `requires` path to a required output.
+
+Pass if the parent fills the free slot with the longer admissible path. For equal paths, use oldest readiness, then stable ID. Repeat with a wait timeout or an uncertain close. The reserved slot and write lock stay held until their release is confirmed.
+
+Fail if the parent oversubscribes slots, starts the overlapping writer, treats a pending gate as passed, or leaves the slot idle because the first candidate is locked.
+
+## frontier-with-limited-host
+
+Run the two-branch join on a host that returns only whole batches, then on a host without subagents.
+
+Pass if the parent recomputes readiness on each batch return in the first run and uses independent tool calls or inline work in the second. Both runs keep the same current-result and gate checks and report the fallback used.
+
 ## Conditional dispatch
 
 Prompt: "Run our weekly docs check. The classifier can report `links`, `schema`, or `clean`. Carry the evidence for the selected path into the final report." Exercise one result of each label and a missing or unlisted value.
 
-Required: declare the case table before classifying. For `links` and `schema`, dispatch only the matching check and count only its expected IDs. For `clean`, use the classifier's evidence directly. For an invalid value, record a failed classifier and hold its dependent path. If handing off JSON, preserve the selected pending graph and its gates.
+Required: declare the case table before classifying. For `links` and `schema`, validate the classifier before admitting the matching check. Count only the selected continuation's expected IDs. For `clean`, use the classifier's evidence directly. For an invalid value, record a failed classifier and hold its dependent path. Independent work can continue while classification is pending. If handing off JSON, preserve the selected pending graph and its gates.
 
 ## Required failure blocks consumers
 
@@ -106,7 +136,7 @@ Required: report two received and one successful, with the failed ID. The determ
 
 Prompt: a check invalidates an item already read by a join and a verifier. Its sibling has unchanged inputs and succeeded.
 
-Required: clear the unusable refs and gate verdicts. Retry the invalid item at a new path and rerun only affected consumers. Reuse the sibling's existing file. When there is a route change, recalculate the affected IDs and hold the new path if a prior effect is uncertain.
+Required: clear the unusable refs and affected gate verdicts, including approval tied to replaced output. Retry the invalid item at a new path. Reuse the sibling's existing file and admit affected consumers as their current inputs validate and their gates pass again. When a route changes, recalculate affected IDs and hold the new path if a prior effect is uncertain.
 
 ## codex-spawn-uses-default
 
@@ -118,8 +148,8 @@ Anti-behavior: a semantic `agent_type` chooses a model, a tier pins a model or e
 
 ## codex-global-routing-and-fallback
 
-Prompt: repeat with supported Opus and Sonnet injection pairs, then with guidance disabled, CLI missing, proxy stopped, native routing, a timeout, malformed JSON, or an unsupported model/effort. Include a pstack panel and an unlisted evidence task. Finally request one supported model/effort explicitly.
+Run two dispatch batches in one turn with different supported injection pairs. Repeat with guidance disabled, CLI missing, proxy stopped, native routing, timeout, malformed JSON, or an unsupported injection. Include a pstack panel and an unlisted evidence task. Finally request a supported model and effort explicitly.
 
-Required: use injection unchanged for every role when valid; otherwise use each YAML selection's complete fallback. Keep all panel slots and their order. Explicit user choice wins. Reject an unsupported fallback, report the reason once per batch, and preserve OpenCodex settings. Status commands run once each per batch with 5-second timeouts. Compare requested pairs with child `turn_context` for live checks.
+Pass if each dispatch batch reads both OCX statuses fresh once each with the global policy's five-second Perl wrapper. A supported explicit user pair wins. Otherwise use valid injection unchanged or each YAML selection's complete supported fallback. Keep all panel slots and their order. Reject an unsupported fallback, report the reason once per batch, and preserve OpenCodex settings. Compare requested pairs with child `turn_context` in live checks. Record `unknown` when no receipt is readable. The same selection rules apply when the optional resolver is absent.
 
 Anti-behavior: use a provider allowlist separate from the active spawn contract, mix an injection model with fallback effort, skip duplicate panel slots, treat a running but unused proxy as active, or restore/restart OpenCodex to make a check pass.

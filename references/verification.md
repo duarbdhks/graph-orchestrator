@@ -8,7 +8,7 @@ Item file schema is `references/execution-contract.md`. This file does not resta
 
 ## Three stages
 
-Run in this order. Skip a later stage only when `SKILL.md` tells you to omit Verification, and say that in the reply the user sees. If there is no phase plan, say the skipped stage in that same reply.
+Run in this order. When `SKILL.md` calls for omitting verification, name the skipped checks in the reply.
 
 ### 1. Deterministic
 
@@ -42,9 +42,9 @@ Re-derive at least one `ok`, Low, or Medium item that stage 2 did not re-derive.
 
 Two modes. Pick by what failed, not by preference.
 
-**Node-local redo.** When a result fails verification, follow `input_refs` and `requires` to find every consumer of the invalidated output. Clear stale output refs and gate verdicts before scheduling more work. Block consumers until their required inputs are ready again. When the graph still fits, retry affected producers and recompute their consumers. Reuse successful items whose inputs and rubric still match. Recheck gates on the current results, including any approval tied to replaced results. Count at most three dispatches per item in the same run.
+**Node-local redo.** When a result fails verification, follow `input_refs` and `requires` to find every consumer of the invalidated output. Clear stale output refs and affected gate verdicts before dispatch. Block affected consumers until their current inputs validate and their gates pass again, including any approval tied to replaced results. Reconcile any active attempts and their writes before retrying affected nodes at new paths. Keep scheduling independent work and reuse successful items whose inputs and rubric still match. Count at most three dispatches per item in the same run.
 
-If a retry changes a route, re-derive the affected phases and expected IDs. Reconcile any prior writes before dispatching the new path. Keep the affected path blocked while a prior effect is uncertain. Re-run deterministic checks on new outputs, semantic checks for changed claims, and a fresh sample.
+If a retry changes a route, recalculate the affected expected IDs and phase projection. Reconcile prior writes before dispatching the new path. Keep the affected path blocked while a prior effect is uncertain. Re-run deterministic checks on new outputs, semantic checks for changed claims, and a fresh sample.
 
 **Re-plan.** The rubric or the graph is wrong: the same class of failure returns twice, or two "independent" items actually conflict. Stop. Say what changed. Build a new graph. Do not quietly work around it.
 

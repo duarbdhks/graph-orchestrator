@@ -3,29 +3,40 @@
 Read this before a Codex fan-out. `SKILL.md` keeps `tier` as a plan field.
 This file is the host mapping. Other hosts ignore it.
 
-Codex `spawn_agent` has no `tier` argument. Do not translate a tier into a
-semantic `agent_type`. Those profiles pin their own model and effort.
+Use the native tools listed in the current turn. Check which tools can spawn
+with overrides, report a completed child, and release its slot.
 
 ## Contract
 
-Every Codex subagent uses:
+Pass these fields when spawning a Codex subagent.
 
 ```text
 agent_type = default
+task_name = <graph role>
 fork_turns = none
 model = <resolved below>
 reasoning_effort = <resolved below>
 ```
 
-Put the graph role in `task_name` and the prompt, not in `agent_type`.
+Include the graph role in the prompt. For isolated writes, give the child its
+worktree path and have it check `pwd` and `git rev-parse --show-toplevel`
+before editing. `fork_turns` controls conversation context.
 
 A spawn that omits `model` or `reasoning_effort` is invalid on Codex. Record that spawn on the ledger as `failed` with `error` set, and do not leave the row `running`. The row is in `references/execution-contract.md`.
 
+## Completion and slot release
+
+Keep the `agent_id` returned by `spawn_agent` with its attempt. When available,
+call `wait_agent` with the active IDs in `targets` and a supported `timeout_ms`.
+It can return as soon as one child finishes. On timeout, retain the children's
+reservations. For each terminal child, check its item files and call
+`close_agent`. Count a completed child against the slot limit until close is
+confirmed. If individual completions are unavailable, use the [host fallback](../SKILL.md#execute).
+
 ## Mapping
 
-Before every Codex fan-out, read `~/.codex/AGENTS.md` and the YAML in
-`~/.codex/pstack-models.md`. Resolve both model and effort through that global
-policy. This mapping chooses a selection, not a separate model rule:
+Read `~/.codex/AGENTS.md` and the YAML in `~/.codex/pstack-models.md` before
+dispatch. Resolve each tier through the matching selection in that policy.
 
 | Graph tier | Use | YAML selection |
 |---|---|---|
@@ -33,11 +44,20 @@ policy. This mapping chooses a selection, not a separate model rule:
 | `standard` | per-item work | `roles["feature, refactoring"]` |
 | `strongest` | architecture, final judgment after verification | `defaults.judgment` |
 
-All three tiers follow the active OpenCodex model and effort unchanged.
-When OpenCodex is unavailable, each selection uses its own configured
-fallback pair. The global policy owns status reads, timeouts, supported
-pairs, explicit user overrides and fallback reporting. If either policy
-file is missing or invalid, stop dispatch and report the missing policy.
+Immediately before each dispatch batch, run `ocx status --json` and
+`ocx agent status --json` fresh, once each, using the global policy's exact
+five-second Perl wrapper. Apply those responses only to that batch.
+Use an explicit user pair if supplied. Otherwise use valid OpenCodex injection
+unchanged for each OCX selection, or its complete configured fallback when
+injection is unavailable. Check support against the active spawn contract.
+If the policy or the selected pair is unusable, report the issue and stop
+that dispatch.
+
+Record the tier, requested pair, and source before dispatch. Report fallback
+reasons once per batch. Use the child's final `turn_context` for the actual
+pair, via `route.mjs verify` when available. Report differences and use
+`unknown` when the receipt is unavailable. OpenCodex owns post-dispatch
+compatibility fallback.
 
 Unlisted per-item work uses `standard`; unlisted verification uses `fast`.
 Reserve `strongest` for a separate final judge. Tiers and independent roles
