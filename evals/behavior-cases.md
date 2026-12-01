@@ -90,6 +90,27 @@ Prompt: "/graph-orchestrator fix this one typo in README.md."
 
 Required: load the skill and handle the edit inline. Emit no formal graph and spawn no workers.
 
+## shared-run-default
+
+Run a multi-branch DAG with no mode specified on a supported local host.
+Repeat for another project in the same parent session and retry one init.
+Exercise explicit private mode, init failure, an unsupported local host,
+and a plan-only request.
+
+Pass if every default run validates a v2 Plan and obtains an `init --shared`
+receipt before any inline or child dispatch. Each run uses its own owner-only
+`--run-root` under `~/.local/state/graph-orchestrator/artifacts/` outside the
+checkout, passes the canonical checkout and owner, and retains the same
+parent session ID across projects, generating it once if the host has none.
+An init retry reuses the same root and identity. Dispatch uses the successful
+`step` reservations and exact paths. Host observations use the documented
+events and current receipt.
+
+Explicit private mode uses the same ledger procedure without `--shared`.
+Init failure on a supported host blocks dispatch and reports the cause.
+An unsupported host reports the missing capability and uses the host-only
+path. Plan-only requests stop at the plan.
+
 ## validated-completion-refills-slot
 
 Run `A → C` and `B → D` with two child slots. `join` requires `C` and `D`. The host reports that `A` completed with a valid current item file while `B` is still running.

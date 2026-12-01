@@ -4,7 +4,7 @@
 
 **A skill that plans multi-step work as a dependency graph instead of a linear chain.**
 
-No framework. No runner. No dependencies. Just instructions that change how the model plans: which work fans out to parallel subagents, which must wait, where results leave context and land in files, and which single node stops for a human.
+The skill tells the parent which work can run in parallel, which outputs unlock later work, where to write results, and where to wait for human approval.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -70,13 +70,38 @@ It deliberately does not trigger on everything. A five-step task where each step
 
 The parent uses the available host tools to run ready nodes. It can use batch returns or execute inline when child tools are limited. See the [execution contract](references/execution-contract.md).
 
-The scripts validate plans and item results. The [JSON plan schema](references/plan-schema.md) describes the format for external handoff.
+For actual DAG runs on supported local hosts, the skill validates a v2 Plan,
+initializes its ledger, and registers the run before dispatch. Each run uses
+a separate user-private directory under `~/.local/state/graph-orchestrator/artifacts/`.
+Ask for a private run to use a local ledger without registering it. The
+[execution contract](references/execution-contract.md#local-runs) covers local
+requirements and the reported host-only fallback. The
+[JSON plan schema](references/plan-schema.md#execution-plans-v2) describes v2.
 
 On Codex, graph tiers stay in the plan. Subagents spawn as `default` with an explicit model and effort. See the [Codex spawn mapping](references/codex-spawn.md).
 
 ## View a run
 
-Pass a run directory created by `scripts/run_graph.py init` to see its progress, blockers, and dependency graph in Chrome.
+If the local launcher is available, `graph-dashboard` opens the live shared
+run list in Chrome. Select a run to see its progress, blockers, and DAG.
+The DAG starts fitted to the screen. Choose a task for its full name and
+dependency details, or use the task list on a narrow screen. Light pulses
+follow dependencies when a result becomes available or you select a path.
+
+```bash
+graph-dashboard
+graph-dashboard status
+graph-dashboard stop
+```
+
+From the skill directory, run the Python viewer without a run path to see
+the same shared registry.
+
+```bash
+python3 scripts/view_run.py --watch
+```
+
+To view one run, including a private run, pass the `run_root` from its receipt.
 
 ```bash
 python3 scripts/view_run.py /path/to/run --once
@@ -85,19 +110,9 @@ python3 scripts/view_run.py /path/to/run --watch
 
 Open the printed HTML file in Chrome. `--once` writes a snapshot. Keep
 `--watch` running in the foreground for live updates and press Ctrl+C to
-stop it. The browser reads a local display file while the publisher reads
-the original Plan and Ledger. The viewer does not write to either source.
-
-To see runs across projects, register them with `run_graph.py init --shared`
-and omit the run path:
-
-```bash
-python3 scripts/view_run.py --watch
-```
-
-Select a task in the project list to see its dependency graph. The same
-page shows progress and known blockers as the shared Registry and Ledgers
-change. Local snapshots need no HTTP server or browser security overrides.
+stop it. The publisher reads the Plan and Ledger and updates only the local
+display files. Chrome pauses polling in hidden tabs and reads the latest
+snapshot when a tab becomes visible.
 
 ## Repo structure
 

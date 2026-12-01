@@ -21,6 +21,8 @@ from run_graph import (
 
 
 REFRESH_SECONDS = 0.25
+IDLE_REFRESH_SECONDS = 0.75
+HISTORY_REFRESH_SECONDS = 60
 UNKNOWN = "작업 상태를 확인할 수 없습니다."
 READ_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, OverflowError)
 
@@ -58,9 +60,13 @@ def project_run(root: Path, snapshot: Snapshot, now: float) -> tuple[dict, float
     names = {node["id"]: label(node.get("description"), f"작업 {i}") for i, node in enumerate(plan["nodes"], 1)}
     reservations = {key: item for item in header["reservations"].values() for key in item["items"]}
     order, _ = graph_order(plan)
-    rows = {key: row.copy() for key, row in items.items()}
-    ready, waiting, _ = frontier(root, Snapshot(header, plan, rows), nodes)
-    ready_ids = {node["id"] for node, _ in ready}
+    lifecycle = header["lifecycle"]
+    ready_ids, waiting = set(), {}
+    rows = items
+    if lifecycle not in ("completed", "failed"):
+        rows = {key: row.copy() for key, row in items.items()}
+        ready, waiting, _ = frontier(root, Snapshot(header, plan, rows), nodes)
+        ready_ids = {node["id"] for node, _ in ready}
     observation = header.get("observed_at")
     fresh = (type(observation) in (int, float) and math.isfinite(observation)
              and 0 <= now - observation < 60)
@@ -82,6 +88,8 @@ def project_run(root: Path, snapshot: Snapshot, now: float) -> tuple[dict, float
             reason = "진행에 필요한 조건을 충족하지 못했습니다."
         elif row["status"] == "running" and reservation.get("state") == "attached":
             state, reason = ("running", "") if fresh else ("unknown", UNKNOWN)
+        elif row["status"] == "running" and reservation.get("executor") == "inline":
+            state, reason = ("assigned", "") if fresh else ("unknown", UNKNOWN)
         elif waiting.get(key, "").startswith("gate:"):
             reason = "검증 또는 승인을 기다리고 있습니다."
         elif key in waiting:
@@ -89,7 +97,6 @@ def project_run(root: Path, snapshot: Snapshot, now: float) -> tuple[dict, float
         tasks.append({"id": key, "title": names[key], "state": state, "reason": reason,
                       "level": levels[key], "parents": parents})
 
-    lifecycle = header["lifecycle"]
     done = sum(task["state"] == "done" for task in tasks)
     if any(task["state"] == "unknown" for task in tasks):
         state, reason = "unknown", UNKNOWN
@@ -102,6 +109,8 @@ def project_run(root: Path, snapshot: Snapshot, now: float) -> tuple[dict, float
     elif any(task["state"] == "running" for task in tasks):
         state = "running"
         reason = "완료하지 못한 작업이 있습니다." if any(task["state"] == "failed" for task in tasks) else ""
+    elif any(task["state"] == "assigned" for task in tasks):
+        state, reason = "assigned", ""
     else:
         state = "waiting"
         reason = "" if ready_ids else next((task["reason"] for task in tasks if task["reason"]), "")
@@ -127,7 +136,8 @@ def observe(root: Path, previous: Observation | None = None, run_id: str | None 
     if previous is not None and stamp == previous.stamp and now < previous.refresh_at:
         return previous
     try:
-        snapshot = load_snapshot(root)
+        cached = previous.snapshot if previous is not None and stamp == previous.stamp else None
+        snapshot = cached or load_snapshot(root)
         plan_path = root / "plans" / (snapshot.header["plan_revision"] + ".json")
         plan_stamp = file_stamp(plan_path)
         view, refresh_at = project_run(root, snapshot, now)
@@ -223,7 +233,7 @@ class RegistryDashboard:
         now = time.monotonic()
         if stamp != self.history_stamp or now >= self.history_check:
             self.history, self.history_incomplete = self.scan("history", self.history)
-            self.history_stamp, self.history_check = stamp, now + 30
+            self.history_stamp, self.history_check = stamp, now + HISTORY_REFRESH_SECONDS
         self.open, open_incomplete = self.scan("open", self.open)
         # A move or changed ledger can make separate reads disagree about the same instant.
         after = (file_stamp(directories / "open"), file_stamp(directories / "history"))
@@ -270,7 +280,7 @@ def publish(read, watch: bool) -> Path:
     while True:
         snapshot = read()
         if snapshot != previous:
-            state = json.dumps(snapshot, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+            state = json.dumps({**snapshot, "live": watch}, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
             version = digest(state.encode("utf-8"))
             atomic_write(folder / "dashboard-data.js", f'window.graphDashboard("{version}",{state});\n'.encode("utf-8"))
             if previous is None:
@@ -278,7 +288,12 @@ def publish(read, watch: bool) -> Path:
             previous = snapshot
         if not watch:
             return page
-        time.sleep(REFRESH_SECONDS)
+        active = any(
+            run["state"] in ("running", "waiting", "assigned")
+            or any(task["state"] == "running" for task in run["nodes"])
+            for run in snapshot["runs"]
+        )
+        time.sleep(REFRESH_SECONDS if active else IDLE_REFRESH_SECONDS)
 
 
 def main(argv=None) -> int:
