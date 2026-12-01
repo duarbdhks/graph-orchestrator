@@ -10,9 +10,9 @@ Worker item shape, parent return, and ledger fields live in `references/executio
 
 Resolve any routes in the host first. Hand off the selected pending graph and its gates. If work already ran, supply its validated artifact paths in `reads` for each pending consumer. Use `requires` for producers in the handoff.
 
-Build `requires` and `edges` from the same dependencies. Derive `phases` from that graph. If `scripts/validate-plan.py` is available, run it with `--strict-dependencies` before handoff. The default invocation accepts existing plans and checks the union of `requires` and `edges`.
+For v1 handoffs, build `requires` and `edges` from the same dependencies and derive `phases` from that graph. Run `scripts/validate-plan.py --strict-dependencies <plan.json>` to check agreement. The default v1 invocation checks the union of `requires` and `edges`.
 
-## Schema
+## Legacy plans (v1)
 
 The example below is a complete, validator-accepted graph with a derived phase schedule. The approval gate is a control stop, not a data dependency.
 
@@ -253,3 +253,44 @@ On Codex, `tier` stays in the plan. Spawn still uses `agent_type="default"` plus
 **`verification.stages`**: the three-stage procedure in `references/verification.md`. Do not replace it with "top 5 findings" unless that is only the semantic budget inside that procedure.
 
 **Omit rather than fabricate.** No `timeout_seconds` unless something enforces timeouts. No runner `retry` field unless something retries. Ledger `attempt` is file state, not a promise that a scheduler will retry. A spec that describes infrastructure you don't have is worse than a shorter honest one.
+
+## Execution plans (v2)
+
+Set `schema_version` to `2`. Each node `id` is a unique, concrete item ID and can contain dots. `requires` contains producer IDs as `{"id": "collect.01"}` objects with an optional non-blank `reason`. References must resolve exactly. Duplicate references and cycles are invalid. The runner reads dependencies from `requires`. Viewers can derive `edges` and `phases` from it.
+
+```json
+{
+  "schema_version": 2,
+  "nodes": [
+    {
+      "id": "collect.01",
+      "writes": ["reports/auth.json"],
+      "resources": ["github_api"]
+    },
+    {
+      "id": "publish.01",
+      "executor": "inline",
+      "requires": [{"id": "collect.01", "reason": "Publish the collected report"}],
+      "reads": ["reports/auth.json"]
+    }
+  ],
+  "gates": [{"type": "approval", "before": "publish.01"}],
+  "constraints": [
+    {"type": "concurrency", "resource": "github_api", "limit": 2},
+    {"type": "write_lock", "resource": "reports/auth.json", "limit": 1}
+  ]
+}
+```
+
+- `executor` defaults to `subagent` and accepts `inline`. `tier` defaults to `standard` and accepts `fast` and `strongest`.
+- `requires`, `reads`, `writes`, and `resources` default to empty arrays. The last three contain non-blank, trimmed, printable strings. A node lists each resource once. IDs and the optional `batch` label use the same string rules. `description` is optional text.
+- `gates` defaults to an empty array. Each `verify` or `approval` gate names a known `before` node. Each pair of gate type and target is unique. An `approval` target must use the `inline` executor.
+- `constraints` defaults to an empty array. Each pair of `type` and `resource` is unique. A `concurrency` limit is a positive integer and applies to nodes that list the resource in `resources`. A `write_lock` has a limit of `1` and declares a single-writer path. The runner resolves path scope from node `reads` and `writes`.
+
+Run `scripts/validate-plan.py <plan.json>` to validate v2. Both CLI modes use the same v2 checks.
+
+### Importing v1
+
+The runner first applies the default v1 validator, including phase checks when phases are present. The importer accepts either dependency representation on its own. If `edges` is an array and any node declares `requires`, the two dependency sets must agree. An explicit empty array counts as a declaration. Dependencies keep the reason from the first v1 edge for each producer and consumer pair.
+
+Supply `item_ids` separately as a map from v1 node IDs to arrays of concrete item IDs. Each supplied array must match the node's `cardinality`. A node with cardinality above one needs its own array. A singleton defaults to its v1 node ID. Every group dependency expands to all producer item IDs, and every gate targets all items in its v1 target group. The normalized plan contains `nodes`, `gates`, `constraints`, and `schema_version: 2`.

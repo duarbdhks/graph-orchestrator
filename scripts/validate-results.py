@@ -8,9 +8,7 @@ import sys
 from typing import Any
 
 
-STATUSES = {"ok", "failed", "blocked"}
-CONFIDENCES = {"high", "medium", "low"}
-REQUIRED = ("item_id", "status", "findings", "evidence", "confidence", "errors")
+from graph_contract import validate_results as validate
 
 
 def load_expected(path: str) -> list[str]:
@@ -49,70 +47,6 @@ def load_results(path: str) -> list[dict[str, Any]]:
                 raise ValueError(f"{path}:{lineno}: each line must be a JSON object")
             items.append(row)
     return items
-
-
-def validate(expected: list[str], items: list[dict[str, Any]], *, require_ok: bool = False) -> list[str]:
-    errors: list[str] = []
-    seen: dict[str, int] = {}
-    received: list[str] = []
-
-    for i, item in enumerate(items):
-        loc = f"item[{i}]"
-        for key in REQUIRED:
-            if key not in item:
-                errors.append(f"{loc} missing field {key}")
-        item_id = item.get("item_id")
-        if not isinstance(item_id, str) or not item_id.strip():
-            errors.append(f"{loc} item_id must be a non-empty string")
-            continue
-        received.append(item_id)
-        if item_id in seen:
-            errors.append(f"duplicate item_id: {item_id} (rows {seen[item_id]} and {i})")
-        else:
-            seen[item_id] = i
-
-        status = item.get("status")
-        if not isinstance(status, str) or status not in STATUSES:
-            errors.append(f"{item_id}: status must be ok|failed|blocked, got {status!r}")
-        elif require_ok and status != "ok":
-            errors.append(f"{item_id}: expected status ok, got {status}")
-        confidence = item.get("confidence")
-        if "confidence" in item and (not isinstance(confidence, str) or confidence not in CONFIDENCES):
-            errors.append(f"{item_id}: confidence must be high|medium|low, got {confidence!r}")
-        for field in ("findings", "evidence", "errors"):
-            if field in item and not isinstance(item[field], list):
-                errors.append(f"{item_id}: {field} must be an array")
-        if isinstance(item.get("evidence"), list):
-            for j, ev in enumerate(item["evidence"]):
-                if not isinstance(ev, dict) or any(
-                    not isinstance(ev.get(key), str) or not ev[key].strip()
-                    for key in ("source", "claim")
-                ):
-                    errors.append(f"{item_id}: evidence[{j}] must have non-blank source and claim")
-        item_errors = item.get("errors")
-        if isinstance(item_errors, list):
-            for j, error in enumerate(item_errors):
-                if not isinstance(error, str) or not error.strip():
-                    errors.append(f"{item_id}: errors[{j}] must be a non-blank string")
-            if status == "ok" and item_errors:
-                errors.append(f"{item_id}: ok status must have no errors")
-            elif status in ("failed", "blocked") and not item_errors:
-                errors.append(f"{item_id}: {status} status must include an error")
-
-    expected_set = list(dict.fromkeys(expected))
-    received_set = set(received)
-    missing = [eid for eid in expected_set if eid not in received_set]
-    extra = [rid for rid in received if rid not in set(expected_set)]
-    if missing:
-        errors.append("missing ids: " + ", ".join(missing))
-    if extra:
-        errors.append("unexpected ids: " + ", ".join(extra))
-
-    print(
-        f"expected={len(expected_set)} received={len(received)} "
-        f"missing={len(missing)} extra={len(extra)}"
-    )
-    return errors
 
 
 def main(argv: list[str]) -> int:
