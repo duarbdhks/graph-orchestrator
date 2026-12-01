@@ -69,6 +69,14 @@ clears their gate evidence. Affected reservations must settle and release
 first. Successful independent files stay current. A retry preserves the
 attempt counter and uses a new output path.
 
+In shared mode, match the registry entry against its ledger before recovery.
+An unreadable open ledger blocks new shared admission until it is accounted
+for. Check for an outstanding worktree operation before reusing its claim.
+A late spawn response from the previous epoch is evidence for the current
+owner. Match it by reservation and child ID. If that driver can observe the
+child it just created, close it and provide the observation. Keep the
+reservation until the current owner can confirm release.
+
 ## Who runs it
 
 Prefer host commands and the validator scripts for stage 1. For stages 2 and 3, a fresh-context subagent if the host has one; otherwise a separate inline pass that is not looking at the synthesis. Use `fast` for independent verification and sampling. Keep `strongest` for a separate final judge after verification.

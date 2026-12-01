@@ -99,6 +99,11 @@ Read `references/execution-contract.md` before fan-out or routing. Workers write
 
 Schedule the completion frontier using the readiness rules in `references/execution-contract.md` for both subagent and inline work.
 
+For an explicit file-backed run, use the local state commands in that contract.
+Select shared mode for sessions that need the same checkout reservations,
+shared slot limits, or a global run list. The parent drives host tools using
+the dispatches and observations in the ledger.
+
 1. Find pending nodes in the active graph with all `requires` satisfied and applicable gates passed. Rank them by the longest downstream `requires` path to a required output, counting nodes equally. Break ties by earliest readiness, then stable ID.
 2. Fill available slots in that order. Apply the tightest declared, policy, or known host cap. Skip candidates with a binding constraint and consider the next candidate. Reserve a slot and the write paths before each dispatch. The parent can run one inline node at a time under the same resource constraints.
 3. When nothing else fits, wait for any active child if the host supports it. On each observed completion, validate and record the current item results, apply any route or gate verdict, and confirm release of the child's slot as the host requires. Recompute readiness and fill available slots before waiting again, including for consumers in a later phase.
