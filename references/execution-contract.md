@@ -139,3 +139,51 @@ Worker `status` and ledger `status` are different vocabularies. Map them; do not
 At fan-in, use the expected IDs from the active plan and the ledger rows for that scope. Check each `output_ref` for an item file with the matching `item_id` and mapped `status`. Count valid item files as received. Count valid files with `ok` and ledger `done` as successful. Name missing, invalid, failed, and blocked IDs. An error row can explain a missing file. Record a verification verdict separately from these counts.
 
 If `scripts/validate-results.py` is available, validate the expected IDs and JSONL built from the current item files. Otherwise, verify those IDs and item shapes directly. For required scopes, use the success check in `references/verification.md`.
+
+## Optional local state
+
+Use `scripts/run_graph.py` for an explicit, file-backed run. It needs Python 3.9+
+and local POSIX file locks. The parent still makes the native calls in
+[`codex-spawn.md`](codex-spawn.md). Use one stable session key for all runs
+driven by that parent. Use an owner key for the current driver of this run.
+
+```sh
+python3 scripts/run_graph.py init plan.json --session-id session-1 --owner parent-1
+python3 scripts/run_graph.py step <run-root> request.json
+python3 scripts/run_graph.py export-ledger <run-root>
+```
+
+`init` prints the run root, run ID, epoch, and sequence. It writes a validated
+plan revision under `plans/` and an atomic `ledger.jsonl` snapshot. The first
+row is versioned run metadata. Each following row is an item. The same
+definition and owner can retry an explicit `--run-root`. Use
+`--item-ids items.json` when a legacy cardinality needs concrete IDs.
+`export-ledger` projects the active items in the old row format and reports
+an unavailable or changed success artifact as failed in that projection.
+
+Every step takes `run_id`, `owner`, `owner_epoch`, `expected_seq`, and an
+`events` array. Copy the sequence from the last receipt. The optional
+`limit` caps subagents. `reserve: false` applies observations without
+returning new work. A step commits before returning `dispatch` entries.
+Only dispatch reservations from that successful reply. Each entry gives the
+work directory, tier, input refs and exact output paths. Failed or uncertain
+calls retain their assigned paths. Reuse the assigned paths only for that
+attempt. Use absolute paths in the child brief and publish the item by
+renaming a temporary file in the same directory.
+
+| Event `type` | Required evidence or inputs |
+| --- | --- |
+| `spawned`, `running` | `reservation_id` and observed `agent_id`. Record `running` only when the host reports it. |
+| `complete` | `reservation_id` and the matching child ID when delegated. Omit `error` on host success. The tool validates each assigned file and its current inputs. Set `effects_verified: true` after checking declared writes. |
+| `closed` | `reservation_id` and `agent_id` after confirmed slot release. |
+| `effects_verified` | `reservation_id` after the settled attempt's write effects are verified. |
+| `refused` | `reservation_id` and `error` for a confirmed call that never started a child. Set `capacity: true` for a capacity refusal. |
+| `uncertain` | `reservation_id` and `error` if start or termination cannot be confirmed. Hold its reservations and report the evidence gap. |
+| `gate` | `before`, `kind` (`verify` or `approval`), `verdict` and an `evidence` reference. Approval follows verification for the same inputs. |
+
+Use `wait_ids` and `close` for host observations. Read `waiting` and
+`reconcile` to diagnose blocked work. The run retains a closed child's write
+claims until the parent verifies its effects. For a mutable checkout, use
+scoped `reads` and `writes` in the plan. Declare `@git` when an inline
+operation changes shared Git metadata. The parent checks actual effects
+before acknowledging writes or performing irreversible work.
