@@ -194,3 +194,27 @@ before acknowledging writes or performing irreversible work.
 
 See [file-backed recovery](verification.md#file-backed-recovery) for owner
 handover, uncertain calls, and invalidation of dependent items.
+
+### Shared runs on this machine
+
+Add `--shared` to `init` to register the run in
+`~/.local/state/graph-orchestrator/`. Use the same session ID across this
+parent's projects. Use distinct run IDs and independent artifact roots.
+For a linked worktree, set `--project-root` to its actual checkout. The
+dispatch entries carry the working directory to give each child.
+
+The registry's `runs/open/` and `runs/history/` entries contain run identity
+and a ledger location. The ledger binds its registry. Admission counts live
+reservations from the open ledgers under one short lock.
+`limits.json` accepts `{"global":8,"session":2,"sessions":{}}` and optional
+overrides under `sessions`. Omitted limits use these defaults. Registered
+runs using this same registry participate in the limits.
+
+File and directory claims exclude overlapping writes across registered runs.
+Separate worktrees can edit different checkout paths. Use `@git` to reserve
+shared Git operations. Record a returned asynchronous worktree ID with
+`type: worktree_operation`, `reservation_id`, and `operation_id`. Match
+`operation_id` on completion and check the actual workspace before writes.
+For a pending reservation that depends only on another session's release,
+`step --wait 10` can check capacity while the parent waits. The command exits
+after dispatch, a reason to return to the host, or its time limit.

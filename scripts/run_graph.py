@@ -14,11 +14,12 @@ import tempfile
 import time
 import uuid
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import NamedTuple
 
 from graph_contract import normalize_plan, validate_results
+import run_registry
 
 
 class Snapshot(NamedTuple):
@@ -81,10 +82,13 @@ def canonical_project(directory: Path) -> tuple[str, str]:
     directory = directory.resolve(strict=True)
     if not directory.is_dir():
         raise ValueError("project root must be a directory")
-    git = subprocess.run(
-        ["git", "-C", str(directory), "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"],
-        capture_output=True, text=True, check=False,
-    )
+    try:
+        git = subprocess.run(
+            ["git", "-C", str(directory), "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"],
+            capture_output=True, text=True, check=False,
+        )
+    except FileNotFoundError:
+        return str(directory), str(directory)
     if git.returncode == 0:
         common, checkout = git.stdout.splitlines()
         return str(Path(common).resolve()), str(Path(checkout).resolve())
@@ -115,14 +119,27 @@ def read_header(line: str) -> dict:
         raise ValueError("invalid run lifecycle")
     if not isinstance(header.get("gates"), dict) or not isinstance(header.get("reservations"), dict):
         raise ValueError("invalid ledger gates or reservations")
+    if "registry_root" in header and not Path(identifier(header["registry_root"], "registry root")).is_absolute():
+        raise ValueError("registry root must be absolute")
     for reservation in header["reservations"].values():
         if (
             not isinstance(reservation, dict)
             or type(reservation.get("slot")) is not bool
             or not isinstance(reservation.get("claims"), list)
             or reservation.get("state") not in ("prepared", "attached", "finished", "uncertain")
+            or reservation.get("executor") not in ("inline", "subagent")
+            or not isinstance(reservation.get("items"), list)
+            or not reservation["items"] or any(not isinstance(key, str) for key in reservation["items"])
+            or not isinstance(reservation.get("resources"), list)
+            or any(not isinstance(key, str) for key in reservation["resources"])
         ):
             raise ValueError("invalid ledger reservation")
+        if (
+            reservation["executor"] == "inline" and reservation["slot"]
+            or reservation["executor"] == "subagent" and reservation["state"] in ("prepared", "attached")
+            and not reservation["slot"]
+        ):
+            raise ValueError("reservation has inconsistent slot ownership")
         for claim in reservation["claims"]:
             if (
                 not isinstance(claim, dict) or type(claim.get("write")) is not bool
@@ -190,14 +207,15 @@ def new_item(item_id: str, attempt: int = 0) -> dict:
     }
 
 
-def initialize(plan: dict, root: Path | None, project: Path, session: str, owner: str) -> dict:
+def initialize(plan: dict, root: Path | None, project: Path, session: str, owner: str, registry: Path | None = None) -> dict:
     session = identifier(session, "session ID")
     owner = identifier(owner, "owner")
     project_id, checkout = canonical_project(project)
     run_id = str(uuid.uuid4())
     root = (root if root is not None else Path(checkout) / "artifacts" / "graph-orchestrator" / run_id).resolve()
     root.mkdir(parents=True, exist_ok=True)
-    with locked(root / ".lock"):
+    registry = run_registry.open_root(registry) if registry is not None else None
+    with (locked(registry / "admission.lock") if registry is not None else nullcontext()), locked(root / ".lock"):
         if (root / "ledger.jsonl").exists():
             existing = load_snapshot(root)
             header = existing.header
@@ -205,6 +223,14 @@ def initialize(plan: dict, root: Path | None, project: Path, session: str, owner
                 ("owner", owner), ("session_id", session), ("checkout", checkout),
             )):
                 raise ValueError("run root already contains a different run")
+            current_registry = header.get("registry_root")
+            if current_registry != (str(registry) if registry is not None else None):
+                if current_registry is not None or header["reservations"]:
+                    raise ValueError("cannot change the registry of an existing shared run or held attempt")
+                header.update(registry_root=str(registry), seq=header["seq"] + 1, updated_at=time.time())
+                store_ledger(root, header, existing.items)
+            if registry is not None:
+                register(root, header, registry)
             return receipt(root, header)
         (root / "plans").mkdir(exist_ok=True)
         (root / "items").mkdir(exist_ok=True)
@@ -214,7 +240,11 @@ def initialize(plan: dict, root: Path | None, project: Path, session: str, owner
             "plan_revision": store_plan(root, plan), "seq": 0, "updated_at": time.time(),
             "lifecycle": "active", "observed_at": None, "reservations": {}, "gates": {},
         }
+        if registry is not None:
+            header["registry_root"] = str(registry)
         store_ledger(root, header, {node["id"]: new_item(node["id"]) for node in plan["nodes"]})
+        if registry is not None:
+            register(root, header, registry)
     return receipt(root, header)
 
 
@@ -223,6 +253,58 @@ def receipt(root: Path, header: dict) -> dict:
         "run_root": str(root), "run_id": header["run_id"], "session_id": header["session_id"],
         "seq": header["seq"], "owner_epoch": header["owner_epoch"], "lifecycle": header["lifecycle"],
     }
+
+
+def registered(root: Path, header: dict, registry: Path) -> Path | None:
+    found = [p for group in ("open", "history")
+             if (p := run_registry.ref_path(registry, header["run_id"], group)).exists()]
+    if len(found) > 1:
+        raise ValueError("run has more than one registry reference")
+    if not found:
+        return None
+    ref = run_registry.read_ref(found[0])
+    run_registry.match(ref, header, registry)
+    if ref["run_root"] != str(root):
+        raise ValueError("registry run root disagrees with ledger location")
+    if found[0].parent.name == "history" and header["reservations"]:
+        raise ValueError("historical reference has live reservations")
+    return found[0]
+
+
+def register(root: Path, header: dict, registry: Path) -> None:
+    if registered(root, header, registry) is None:
+        if header["reservations"]:
+            raise ValueError("missing reference for a run with reservations")
+        path = run_registry.ref_path(registry, header["run_id"], "open")
+        atomic_write(path, json_bytes(run_registry.make_ref(root, header)))
+
+
+def move_ref(path: Path, group: str) -> Path:
+    if path.parent.name == group:
+        return path
+    target = path.parent.parent / group / path.name
+    os.replace(path, target)
+    sync_dir(target.parent)
+    sync_dir(path.parent)
+    return target
+
+
+def shared_capacity(registry: Path, header: dict) -> tuple[int, list[dict]]:
+    total, per_session = run_registry.limits(registry, header["session_id"])
+    reservations = []
+    other_total = other_session = 0
+    for path in run_registry.paths(registry, ("open",)):
+        if path.stem == header["run_id"]:
+            continue
+        ref = run_registry.read_ref(path)
+        other = load_header(Path(ref["run_root"]))
+        run_registry.match(ref, other, registry)
+        slots = sum(entry["slot"] for entry in other["reservations"].values())
+        other_total += slots
+        if other["session_id"] == header["session_id"]:
+            other_session += slots
+        reservations.extend({**entry, "holder": ref["run_id"]} for entry in other["reservations"].values())
+    return min(total - other_total, per_session - other_session), reservations
 
 
 def artifact_ref(item_id: str, attempt: int) -> str:
@@ -405,8 +487,8 @@ def reconcile(root: Path, snap: Snapshot, nodes: dict, event: dict) -> bool:
     if reservation["agent_id"] is not None and child != reservation["agent_id"]:
         raise ValueError("host observation does not match the agent")
     if outcome == "not_started":
-        if reservation["agent_id"] is not None or child is not None:
-            raise ValueError("an accepted child needs a stopped observation")
+        if reservation["agent_id"] is not None or child is not None or reservation.get("operation_id") is not None:
+            raise ValueError("an accepted host action needs a stopped observation")
         reservation["state"] = "prepared"
         return fold_event(root, snap, nodes, {
             "type": "refused", "reservation_id": rid, "error": event["evidence"], "capacity": True,
@@ -438,6 +520,18 @@ def control(root: Path, snap: Snapshot, nodes: dict, event: dict) -> bool:
         return revise(root, snap, event)
     if kind == "reconcile":
         return reconcile(root, snap, nodes, event)
+    if kind == "worktree_operation":
+        reservation = header["reservations"].get(identifier(event.get("reservation_id"), "reservation ID"))
+        if reservation is None or reservation["executor"] != "inline" or reservation["state"] != "prepared":
+            raise ValueError("worktree operation needs a prepared inline reservation")
+        if not any(claim["write"] and claim["path"] == header["project_id"] for claim in reservation["claims"]):
+            raise ValueError("worktree operation needs a shared Git write claim")
+        operation = identifier(event.get("operation_id"), "worktree operation ID")
+        previous = reservation.get("operation_id")
+        if previous is not None and previous != operation:
+            raise ValueError("reservation already has a different worktree operation")
+        reservation["operation_id"] = operation
+        return previous != operation
     if kind == "takeover":
         owner = identifier(event.get("new_owner"), "new owner")
         identifier(event.get("evidence"), "evidence previous owner stopped")
@@ -506,7 +600,7 @@ def fold_event(root: Path, snap: Snapshot, nodes: dict, event: dict) -> bool:
         if state != "attached" or not child or child != event.get("agent_id"):
             raise ValueError("running observation does not match the attached child")
     elif event_type == "refused":
-        if state != "prepared" or child is not None:
+        if state != "prepared" or child is not None or reservation.get("operation_id") is not None:
             raise ValueError("cannot release an accepted or uncertain spawn as refused")
         error = identifier(event.get("error"), "refusal reason")
         for key in reservation["items"]:
@@ -526,6 +620,8 @@ def fold_event(root: Path, snap: Snapshot, nodes: dict, event: dict) -> bool:
             return False
         if (reservation["slot"] and (state != "attached" or child != event.get("agent_id"))) or state == "uncertain":
             raise ValueError("completion does not match an observed current attempt")
+        if reservation.get("operation_id") is not None and event.get("operation_id") != reservation["operation_id"]:
+            raise ValueError("worktree completion does not match the recorded operation")
         checked = {}
         for key in reservation["items"]:
             row = rows[key]
@@ -618,7 +714,8 @@ def allocate(root: Path, snap: Snapshot, ready: list, limit: int, other=()) -> t
     header, plan, rows = snap
     reservations = header["reservations"]
     occupied = list(reservations.values())
-    paths = [(claim, res["items"][0]) for res in (*occupied, *other) for claim in res["claims"]]
+    paths = [(claim, "/".join(filter(None, (res.get("holder"), res["items"][0]))))
+             for res in (*occupied, *other) for claim in res["claims"]]
     slots = sum(res["slot"] for res in occupied)
     inlines = any(res["executor"] == "inline" for res in occupied)
     limits = {rule["resource"]: rule["limit"] for rule in plan["constraints"] if rule["type"] == "concurrency"}
@@ -697,9 +794,16 @@ def step(root: Path, request: dict) -> dict:
     reserve = request.get("reserve", True)
     if type(reserve) is not bool:
         raise ValueError("reserve must be a boolean")
-    with locked(root / ".lock"):
+    bound = load_header(root).get("registry_root")
+    registry = Path(bound) if bound is not None else None
+    with (locked(registry / "admission.lock") if registry is not None else nullcontext()), locked(root / ".lock"):
         snap = load_snapshot(root)
         header, plan, rows = snap
+        if header.get("registry_root") != bound:
+            raise ValueError("registry binding changed; read the current run")
+        ref = registered(root, header, registry) if registry is not None else None
+        if registry is not None and ref is None:
+            raise ValueError("missing run registry reference")
         if (
             request.get("run_id") != header["run_id"] or request.get("owner") != header["owner"]
             or number(request.get("owner_epoch"), "owner epoch", 1) != header["owner_epoch"]
@@ -719,11 +823,23 @@ def step(root: Path, request: dict) -> dict:
             if event["type"] == "amend":
                 nodes = {node["id"]: node for node in plan["nodes"]}
         ready, waiting, propagated = frontier(root, snap, nodes)
-        if reserve and header["lifecycle"] == "active" and not capacity_refused:
-            dispatches, blocked = allocate(root, snap, ready, limit)
-        else:
-            dispatches = []
-            blocked = {node["id"]: "host capacity refusal" for node, _ in ready} if capacity_refused else {}
+        dispatches, blocked = [], {}
+        if capacity_refused:
+            blocked = {node["id"]: "host capacity refusal" for node, _ in ready}
+        elif reserve and header["lifecycle"] == "active":
+            other = []
+            if registry is not None:
+                try:
+                    capacity, other = shared_capacity(registry, header)
+                except (OSError, ValueError) as exc:
+                    blocked = {node["id"]: f"shared registry unresolved: {exc}" for node, _ in ready}
+                else:
+                    ref = move_ref(ref, "open")
+                    limit = min(limit, capacity)
+            if not blocked:
+                dispatches, blocked = allocate(root, snap, ready, limit, other)
+                if registry is not None and limit <= sum(res["slot"] for res in header["reservations"].values()):
+                    blocked = {key: "shared or run slots" if why == "subagent slots" else why for key, why in blocked.items()}
         changed |= propagated or bool(dispatches)
         active = header["reservations"]
         active_rows = [rows[key] for key in nodes]
@@ -738,12 +854,28 @@ def step(root: Path, request: dict) -> dict:
             if header["lifecycle"] == "active" and (request.get("events") or dispatches):
                 header["observed_at"] = header["updated_at"]
             store_ledger(root, header, rows)
+        if ref is not None and header["lifecycle"] != "active" and not active:
+            move_ref(ref, "history")
     return {
         **receipt(root, header), "dispatch": dispatches, "waiting": {**waiting, **blocked},
         "wait_ids": [entry["agent_id"] for entry in active.values() if entry["state"] == "attached"],
         "close": {rid: entry["agent_id"] for rid, entry in active.items() if entry["state"] == "finished" and entry["slot"]},
         "reconcile": {rid: entry["error"] for rid, entry in active.items() if entry["state"] == "uncertain"},
+        "operations": {rid: entry["operation_id"] for rid, entry in active.items() if entry.get("operation_id")},
     }
+
+
+def step_with_wait(root: Path, request: dict, seconds: int) -> dict:
+    if seconds == 0:
+        return step(root, request)
+    deadline = time.monotonic() + seconds
+    result = step(root, request)
+    while (result["lifecycle"] == "active" and not (result["dispatch"] or result["wait_ids"] or result["close"])
+           and any(reason == "shared or run slots" or reason.startswith("path held by ") for reason in result["waiting"].values())
+           and time.monotonic() < deadline):
+        time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+        result = step(root, {**request, "expected_seq": result["seq"], "events": []})
+    return result
 
 
 def main(argv=None) -> int:
@@ -756,19 +888,24 @@ def main(argv=None) -> int:
     init.add_argument("--owner", required=True)
     init.add_argument("--session-id", required=True)
     init.add_argument("--item-ids", type=Path, help="v1 node ID to explicit item IDs JSON")
+    shared = init.add_mutually_exclusive_group()
+    shared.add_argument("--shared", action="store_true", help="register under the user home")
+    shared.add_argument("--registry-root", type=Path, help="use this shared registry")
     advance = commands.add_parser("step")
     advance.add_argument("run_root", type=Path)
     advance.add_argument("request", nargs="?", default="-")
+    advance.add_argument("--wait", type=int, default=0, choices=range(0, 31), metavar="SECONDS")
     export = commands.add_parser("export-ledger")
     export.add_argument("run_root", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.action == "init":
             plan = normalize_plan(read_json(args.plan), read_json(args.item_ids) if args.item_ids else None)
-            out = initialize(plan, args.run_root, args.project_root, args.session_id, args.owner)
+            registry = run_registry.default_root() if args.shared else args.registry_root
+            out = initialize(plan, args.run_root, args.project_root, args.session_id, args.owner, registry)
         elif args.action == "step":
             request = json.load(sys.stdin) if args.request == "-" else read_json(Path(args.request))
-            out = step(args.run_root, request)
+            out = step_with_wait(args.run_root, request, args.wait)
         else:
             snap = load_snapshot(args.run_root)
             for node in snap.plan["nodes"]:
