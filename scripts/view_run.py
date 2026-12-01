@@ -177,10 +177,12 @@ class RegistryDashboard:
         self.history_check = 0
         self.history_incomplete = False
         self.open = {}
+        self.display = {"runs": [], "warning": "작업 상태를 확인하고 있습니다."}
 
     def scan(self, group: str, previous: dict) -> tuple[dict, bool]:
         try:
-            paths = list(run_registry.paths(self.root, (group,), missing_ok=True))
+            missing_ok = not self.display["runs"] and not (self.root / "runs").exists()
+            paths = list(run_registry.paths(self.root, (group,), missing_ok=missing_ok))
         except OSError:
             return {key: item._replace(snapshot=None, view=unavailable(self.root, item.view))
                     for key, item in previous.items()}, True
@@ -215,12 +217,21 @@ class RegistryDashboard:
         return records, incomplete
 
     def read(self) -> dict:
-        stamp = file_stamp(self.root / "runs" / "history")
+        directories = self.root / "runs"
+        before = (file_stamp(directories / "open"), file_stamp(directories / "history"))
+        stamp = before[1]
         now = time.monotonic()
         if stamp != self.history_stamp or now >= self.history_check:
             self.history, self.history_incomplete = self.scan("history", self.history)
             self.history_stamp, self.history_check = stamp, now + 30
         self.open, open_incomplete = self.scan("open", self.open)
+        # A move or changed ledger can make separate reads disagree about the same instant.
+        after = (file_stamp(directories / "open"), file_stamp(directories / "history"))
+        if before != after or any(
+            file_stamp(record.plan_path.parent.parent / "ledger.jsonl") != record.stamp[0]
+            for record in self.open.values() if record.snapshot is not None
+        ):
+            return self.display
         slots = Counter()
         claims = []
         for record in self.open.values():
@@ -245,6 +256,7 @@ class RegistryDashboard:
         result = {"runs": sorted(output.values(), key=lambda view: (view["project"], view["title"], view["id"]))}
         if incomplete:
             result["warning"] = "일부 작업의 상태를 확인할 수 없습니다."
+        self.display = result
         return result
 
 

@@ -129,9 +129,61 @@ class DashboardTests(unittest.TestCase):
         item, = job["items"]
         Path(item["artifact_ref"]).write_text(json.dumps({"item_id": "publish", "status": "ok",
              "findings": [], "evidence": [], "confidence": "high", "errors": []}), encoding="utf-8")
-        advance(first, active, {"type": "complete", "reservation_id": job["reservation_id"], "effects_verified": True})
+        original_scan = viewer.scan
+
+        def move_during_scan(group, records):
+            if group == "open":
+                advance(first, active, {"type": "complete", "reservation_id": job["reservation_id"],
+                                        "effects_verified": True})
+            return original_scan(group, records)
+
+        with patch.object(viewer, "scan", side_effect=move_during_scan):
+            self.assertEqual(viewer.read(), view)
         updated = viewer.read()
         self.assertEqual(len(updated["runs"]), 2)
         self.assertEqual({run["id"] for run in updated["runs"]}, {meta["run_id"], other["run_id"]})
         self.assertEqual(next(run for run in updated["runs"] if run["id"] == other["run_id"])["reason"], "")
         self.assertEqual((second / "ledger.jsonl").read_bytes(), before)
+
+    def test_mixed_ledger_reads_cannot_invent_a_full_slot_budget(self):
+        registry = self.base / "registry"
+        plan = normalize_plan({"schema_version": 2, "nodes": [
+            {"id": "first"}, {"id": "later", "requires": [{"id": "first"}]},
+        ]})
+        pairs = [initialize(plan, self.base / key, self.project, key, "driver", registry)
+                 for key in ("left", "right")]
+        holder, next_run = sorted(pairs, key=lambda run: run["run_id"])
+        observer = initialize(plan, self.base / "other", self.project, "other", "driver", registry)
+        (registry / "limits.json").write_text('{"global":2,"session":2}', encoding="utf-8")
+
+        def advance(meta, events=(), reserve=True):
+            root = Path(meta["run_root"])
+            header = load_snapshot(root).header
+            return step(root, {"run_id": header["run_id"], "owner": "driver", "owner_epoch": 1,
+                               "expected_seq": header["seq"], "events": list(events), "reserve": reserve})
+
+        job, = advance(holder)["dispatch"]
+        viewer = RegistryDashboard(registry)
+        before = viewer.read()
+        first, = job["items"]
+        Path(first["artifact_ref"]).write_text(json.dumps({"item_id": "first", "status": "ok", "findings": [],
+                                       "evidence": [], "confidence": "high", "errors": []}), encoding="utf-8")
+        changed = False
+
+        def observe_then_move(root, previous=None, run_id=None):
+            nonlocal changed
+            record = observe(root, previous, run_id)
+            if run_id == holder["run_id"] and not changed:
+                events = [{"type": kind, "reservation_id": job["reservation_id"], "agent_id": "child"}
+                          for kind in ("spawned", "complete", "closed")]
+                advance(holder, events, reserve=False)
+                self.assertEqual(len(advance(next_run)["dispatch"]), 1)
+                changed = True
+            return record
+
+        with patch("view_run.observe", side_effect=observe_then_move):
+            self.assertEqual(viewer.read(), before)
+        self.assertTrue(changed)
+        updated = viewer.read()
+        waiting = next(run for run in updated["runs"] if run["id"] == observer["run_id"])
+        self.assertEqual(waiting["reason"], "")
