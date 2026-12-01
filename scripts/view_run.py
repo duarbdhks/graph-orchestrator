@@ -59,9 +59,13 @@ def project_run(root: Path, snapshot: Snapshot, now: float) -> tuple[dict, float
     names = {node["id"]: label(node.get("description"), f"작업 {i}") for i, node in enumerate(plan["nodes"], 1)}
     reservations = {key: item for item in header["reservations"].values() for key in item["items"]}
     order, _ = graph_order(plan)
-    rows = {key: row.copy() for key, row in items.items()}
-    ready, waiting, _ = frontier(root, Snapshot(header, plan, rows), nodes)
-    ready_ids = {node["id"] for node, _ in ready}
+    lifecycle = header["lifecycle"]
+    ready_ids, waiting = set(), {}
+    rows = items
+    if lifecycle not in ("completed", "failed"):
+        rows = {key: row.copy() for key, row in items.items()}
+        ready, waiting, _ = frontier(root, Snapshot(header, plan, rows), nodes)
+        ready_ids = {node["id"] for node, _ in ready}
     observation = header.get("observed_at")
     fresh = (type(observation) in (int, float) and math.isfinite(observation)
              and 0 <= now - observation < 60)
@@ -92,7 +96,6 @@ def project_run(root: Path, snapshot: Snapshot, now: float) -> tuple[dict, float
         tasks.append({"id": key, "title": names[key], "state": state, "reason": reason,
                       "level": levels[key], "parents": parents})
 
-    lifecycle = header["lifecycle"]
     done = sum(task["state"] == "done" for task in tasks)
     if any(task["state"] == "unknown" for task in tasks):
         state, reason = "unknown", UNKNOWN
@@ -132,7 +135,8 @@ def observe(root: Path, previous: Observation | None = None, run_id: str | None 
     if previous is not None and stamp == previous.stamp and now < previous.refresh_at:
         return previous
     try:
-        snapshot = load_snapshot(root)
+        cached = previous.snapshot if previous is not None and stamp == previous.stamp else None
+        snapshot = cached or load_snapshot(root)
         plan_path = root / "plans" / (snapshot.header["plan_revision"] + ".json")
         plan_stamp = file_stamp(plan_path)
         view, refresh_at = project_run(root, snapshot, now)

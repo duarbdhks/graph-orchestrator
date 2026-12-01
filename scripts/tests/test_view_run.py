@@ -77,6 +77,20 @@ class DashboardTests(unittest.TestCase):
                          (previous.view["id"], "교재 구성 점검", "unknown"))
         self.assertTrue(all(node["state"] == "unknown" for node in report["nodes"]))
 
+    def test_periodic_refresh_checks_result_with_unchanged_ledger(self):
+        job, = self.tick()["dispatch"]
+        output = Path(job["items"][0]["artifact_ref"])
+        output.write_text(json.dumps({"item_id": "group-key", "status": "ok", "findings": [],
+                                      "evidence": [], "confidence": "high", "errors": []}), encoding="utf-8")
+        self.tick({"type": "complete", "reservation_id": job["reservation_id"]})
+        previous = observe(self.run)
+        self.assertEqual(previous.view["nodes"][0]["state"], "done")
+        output.unlink()
+        with patch("view_run.time.time", return_value=previous.refresh_at + 1):
+            with patch("view_run.load_snapshot", side_effect=AssertionError("unchanged plan and ledger")):
+                report = observe(self.run, previous).view
+        self.assertEqual(report["nodes"][0]["state"], "unknown")
+
     def test_publish_copies_assets_and_writes_only_the_derived_snapshot(self):
         output = self.base / "dashboard"
         output.mkdir()
