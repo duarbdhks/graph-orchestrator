@@ -22,6 +22,7 @@ from run_graph import (
 
 REFRESH_SECONDS = 0.25
 IDLE_REFRESH_SECONDS = 0.75
+HISTORY_REFRESH_SECONDS = 60
 UNKNOWN = "작업 상태를 확인할 수 없습니다."
 READ_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, OverflowError)
 
@@ -232,7 +233,7 @@ class RegistryDashboard:
         now = time.monotonic()
         if stamp != self.history_stamp or now >= self.history_check:
             self.history, self.history_incomplete = self.scan("history", self.history)
-            self.history_stamp, self.history_check = stamp, now + 30
+            self.history_stamp, self.history_check = stamp, now + HISTORY_REFRESH_SECONDS
         self.open, open_incomplete = self.scan("open", self.open)
         # A move or changed ledger can make separate reads disagree about the same instant.
         after = (file_stamp(directories / "open"), file_stamp(directories / "history"))
