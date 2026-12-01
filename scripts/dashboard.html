@@ -6,21 +6,21 @@
   <title>작업 현황</title>
   <style>
     :root {
-      color-scheme: dark;
-      --page: #111a29;
-      --surface: #182438;
-      --board: #0c1626;
-      --ink: #eff5ff;
-      --muted: #aabbd2;
-      --line: #324761;
-      --edge: #7089ac;
-      --blue: #8acbff;
-      --green: #86e4bb;
-      --amber: #ffd08a;
-      --red: #ffa6b2;
-      --violet: #d3c1ff;
+      color-scheme: light;
+      --page: #f5f7fa;
+      --surface: #fff;
+      --board: #f8fafc;
+      --ink: #19283c;
+      --muted: #4c6178;
+      --line: #d7e1eb;
+      --edge: #687e99;
+      --blue: #195fa3;
+      --green: #176449;
+      --amber: #854600;
+      --red: #9f2831;
+      --violet: #5c438c;
       --tone-ink: var(--muted);
-      --tone-soft: #202f45;
+      --tone-soft: #f0f3f7;
       --motion: 140ms;
     }
 
@@ -45,7 +45,7 @@
 
     .dashboard {
       display: grid;
-      grid-template-columns: clamp(14rem, 18vw, 17rem) minmax(0, 1fr);
+      grid-template-columns: clamp(13rem, 16vw, 16rem) minmax(0, 1fr);
       min-block-size: 100vh;
     }
 
@@ -84,9 +84,8 @@
       gap: .25rem;
       inline-size: 100%;
       min-block-size: 44px;
-      padding: .625rem .6875rem .625rem .5625rem;
+      padding: .625rem .6875rem;
       border: 1px solid transparent;
-      border-inline-start: 3px solid var(--tone-ink);
       border-radius: .375rem;
       color: var(--ink);
       background: transparent;
@@ -111,7 +110,7 @@
       overflow: hidden;
       border: 0;
       border-radius: 1rem;
-      background: #2a3a52;
+      background: #dfe8f1;
     }
 
     .progress-fill {
@@ -127,7 +126,7 @@
 
     main {
       min-inline-size: 0;
-      padding: clamp(1rem, 2.1vw, 2rem);
+      padding: clamp(.875rem, 1.7vw, 1.625rem);
     }
 
     #notice {
@@ -138,9 +137,9 @@
       max-inline-size: min(22rem, calc(100% - 2rem));
       margin: 0;
       padding: .5rem .75rem;
-      border-inline-start: 3px solid var(--amber);
+      border: 1px solid #e8d4af;
       color: var(--amber);
-      background: #33281c;
+      background: #fff4e3;
       pointer-events: none;
     }
 
@@ -160,12 +159,12 @@
       line-height: 1.25;
     }
 
-    [data-state="running"] { --tone-ink: var(--blue); --tone-soft: #173552; }
-    [data-state="assigned"] { --tone-ink: #a4dee9; --tone-soft: #1c3442; }
-    [data-state="done"] { --tone-ink: var(--green); --tone-soft: #17342f; }
-    [data-state="blocked"] { --tone-ink: var(--amber); --tone-soft: #342a21; }
-    [data-state="failed"] { --tone-ink: var(--red); --tone-soft: #392533; }
-    [data-state="unknown"] { --tone-ink: var(--violet); --tone-soft: #2e2944; }
+    [data-state="running"] { --tone-ink: var(--blue); --tone-soft: #eaf3fc; }
+    [data-state="assigned"] { --tone-ink: #235b66; --tone-soft: #edf6f7; }
+    [data-state="done"] { --tone-ink: var(--green); --tone-soft: #eff8f3; }
+    [data-state="blocked"] { --tone-ink: var(--amber); --tone-soft: #fff5e5; }
+    [data-state="failed"] { --tone-ink: var(--red); --tone-soft: #fceff0; }
+    [data-state="unknown"] { --tone-ink: var(--violet); --tone-soft: #f4effa; }
 
     #run-state, .task-state {
       color: var(--tone-ink);
@@ -258,7 +257,7 @@
 
     #graph-viewport {
       position: relative;
-      block-size: clamp(24rem, 65svh, 46rem);
+      block-size: clamp(26rem, calc(100svh - 11rem), 59rem);
       overflow: auto;
       background: var(--board);
     }
@@ -292,21 +291,21 @@
       inline-size: 22px;
       block-size: 10px;
       border-radius: 1rem;
-      color: var(--blue);
-      background: radial-gradient(ellipse at center, #f7fbff 10%, currentColor 40%, transparent 77%);
+      color: #147bda;
+      background: radial-gradient(ellipse at center, currentColor 16%,
+        color-mix(in srgb, currentColor 50%, transparent) 44%, transparent 77%);
     }
-    .graph-signal.is-delivered { color: var(--green); }
+    .graph-signal.is-delivered { color: #148858; }
 
     .task-node, .task-list-row {
       position: relative;
       overflow: hidden;
       border: 1px solid var(--line);
-      border-inline-start: 3px solid var(--tone-ink);
       border-radius: .375rem;
       color: var(--ink);
       background: var(--tone-soft);
       text-align: start;
-      transition: background-color var(--motion), border-inline-start-color var(--motion);
+      transition: background-color var(--motion), border-color var(--motion);
     }
 
     .task-node {
@@ -339,11 +338,10 @@
       background: currentColor;
     }
     .task-node[data-state="running"] {
-      border-color: #5494ce;
-      background: linear-gradient(110deg, #254c6d, var(--tone-soft) 60%);
+      border-color: #82add1;
+      background: var(--tone-soft);
     }
     .live-motion .task-node[data-state="running"] .task-state::before {
-      background: radial-gradient(circle, #f7fbff 12%, currentColor 55%);
       animation: beacon 1.9s ease-in-out infinite;
     }
     @keyframes beacon {
@@ -358,7 +356,7 @@
       position: absolute;
       inset: 0;
       pointer-events: none;
-      background: linear-gradient(108deg, transparent 22%, rgb(134 228 187 / .6) 50%, transparent 78%);
+      background: linear-gradient(108deg, transparent 22%, rgb(30 137 97 / .28) 50%, transparent 78%);
     }
 
     #task-list { margin: 0; padding: .75rem; list-style: none; }
@@ -385,10 +383,10 @@
     @media (max-width: 46rem) {
       .dashboard { grid-template-columns: minmax(0, 1fr); align-content: start; }
       .sidebar { border-inline-end: 0; border-block-end: 1px solid var(--line); }
-      #projects { max-block-size: 28svh; }
+      #projects { block-size: min(28svh, 13rem); }
       .run-progress { grid-template-columns: auto minmax(0, 1fr); }
       #run-breakdown { grid-column: 1 / -1; }
-      #graph-viewport { block-size: clamp(15rem, 47svh, 28rem); }
+      #graph-viewport { block-size: clamp(16rem, 54svh, 30rem); }
       .task-list-row { grid-template-columns: minmax(0, 1fr); }
     }
 
