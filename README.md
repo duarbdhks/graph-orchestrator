@@ -74,6 +74,17 @@ The scripts validate plans and item results. The [JSON plan schema](references/p
 
 On Codex, graph tiers stay in the plan. Subagents spawn as `default` with an explicit model and effort. See the [Codex spawn mapping](references/codex-spawn.md).
 
+## View a run
+
+Pass a run directory created by `scripts/run_graph.py init` to see its dependency levels and item states.
+
+```bash
+python3 scripts/view_run.py /path/to/run --once
+python3 scripts/view_run.py /path/to/run --watch
+```
+
+Watch mode checks for changes every 250 ms and keeps the last readable snapshot visible if a read fails. Press Ctrl+C to exit. Use `--once` to print the full graph if it exceeds the terminal height.
+
 ## Repo structure
 
 ```
