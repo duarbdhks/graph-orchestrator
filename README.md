@@ -82,6 +82,9 @@ Run `graph-dashboard clean` with the local launcher, or run
 run or preview completed and failed records at least 72 hours old. The
 menu lists what will be moved before it asks for confirmation.
 
+Use `graph-dashboard clean all` (or `python3 scripts/clean_runs.py --all`)
+to go straight to the preview of completed and failed runs of any age.
+
 A run with no recent status needs your confirmation that its session
 ended. Held agent slots, file claims, or an unresolved operation protect
 the run. Cleanup moves its registration and dedicated run folder to the

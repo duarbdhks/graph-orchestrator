@@ -13,7 +13,7 @@ import re
 import subprocess
 import sys
 import time
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import run_registry as registry
 from run_graph import Snapshot, load_snapshot, locked, registered
@@ -23,6 +23,7 @@ from view_run import READ_ERRORS, project_run
 TRASH = Path("/usr/bin/trash")
 THREE_DAYS = 72 * 60 * 60
 FINISHED = ("completed", "failed")
+Mode = Literal["one", "older", "all"]
 ARTIFACT = re.compile(r"[0-9a-f]{64}\.json")
 ATTEMPT = re.compile(r"attempt-[1-9][0-9]*")
 
@@ -73,14 +74,14 @@ def age(stamp, now: float) -> float:
     return now - stamp if type(stamp) in (int, float) and math.isfinite(stamp) else -1
 
 
-def eligible(run: Run, now: float, bulk: bool) -> bool:
+def eligible(run: Run, now: float, mode: Mode) -> bool:
     header = run.snapshot.header
     reservations = header["reservations"]
     if header["lifecycle"] in FINISHED:
-        return not reservations and (not bulk or (
-            run.view["state"] in ("done", "failed") and age(header.get("updated_at"), now) >= THREE_DAYS
-        ))
-    if bulk or run.view["state"] != "unknown":
+        if reservations or (mode != "one" and run.view["state"] not in ("done", "failed")):
+            return False
+        return mode != "older" or age(header.get("updated_at"), now) >= THREE_DAYS
+    if mode != "one" or run.view["state"] != "unknown":
         return False
     if age(header.get("updated_at"), now) < 60:
         return False
@@ -172,7 +173,7 @@ def trash(path: Path) -> bool:
         return False
 
 
-def clean_run(root: Path, preview: Run, *, bulk: bool, move_files: bool) -> Outcome:
+def clean_run(root: Path, preview: Run, *, mode: Mode, move_files: bool) -> Outcome:
     skipped = Outcome(False, False, "등록 또는 진행 상태가 바뀌어 건너뛰었습니다.")
     try:
         with locked(lock_file(root / "admission.lock")):
@@ -182,7 +183,7 @@ def clean_run(root: Path, preview: Run, *, bulk: bool, move_files: bool) -> Outc
                 now = time.time()
                 current = load_run(root, preview.ref, now)
                 if (current.root != preview.root or current.snapshot.header != preview.snapshot.header
-                        or current.view["state"] != preview.view["state"] or not eligible(current, now, bulk)):
+                        or current.view["state"] != preview.view["state"] or not eligible(current, now, mode)):
                     return skipped
                 safe_folder = move_files and managed_folder(root, current) and not shared_folder(root, current)
                 if not trash(current.ref):
@@ -213,29 +214,35 @@ def description(run: Run) -> str:
     return name
 
 
-def interactive(root: Path) -> int:
-    print("1. 실행 하나 지우기\n2. 3일 지난 기록 지우기")
-    mode = input("번호 선택 [Enter 취소] ").strip()
-    if not mode:
-        return 0
-    if mode not in ("1", "2"):
-        print("1 또는 2를 입력하세요.")
-        return 2
-    bulk = mode == "2"
+def interactive(root: Path, *, all_finished: bool = False) -> int:
+    mode: Mode = "all"
+    if not all_finished:
+        print("1. 실행 하나 지우기\n2. 3일 지난 기록 지우기\n3. 완료·실패 기록 모두 지우기")
+        choice = input("번호 선택 [Enter 취소] ").strip()
+        if not choice:
+            return 0
+        modes: dict[str, Mode] = {"1": "one", "2": "older", "3": "all"}
+        if choice not in modes:
+            print("1, 2 또는 3을 입력하세요.")
+            return 2
+        mode = modes[choice]
     now = time.time()
     runs, unreadable = list_runs(root, now)
-    choices = [run for run in runs if eligible(run, now, bulk)]
+    choices = [run for run in runs if eligible(run, now, mode)]
     if unreadable:
         print(f"확인할 수 없는 기록 {unreadable}건을 건너뛰었습니다.")
     if not choices:
-        print("3일 지난 완료·실패 기록이 없습니다." if bulk
-              else "정리할 수 있는 실행이 없습니다. 진행 중이거나 예약이 남은 실행은 보호됩니다.")
+        print({
+            "older": "3일 지난 완료·실패 기록이 없습니다.",
+            "all": "정리할 완료·실패 기록이 없습니다.",
+            "one": "정리할 수 있는 실행이 없습니다. 진행 중이거나 예약이 남은 실행은 보호됩니다.",
+        }[mode])
         return 0
     names = [description(run) for run in choices]
     duplicates = Counter(names)
     labels = {run.ref: name if duplicates[name] == 1 else f"{name} · {run.ref.stem}"
               for run, name in zip(choices, names)}
-    if not bulk:
+    if mode == "one":
         for index, run in enumerate(choices, 1):
             print(f"{index}. {labels[run.ref]}")
         pick = input("실행 번호 [Enter 취소] ").strip()
@@ -253,14 +260,14 @@ def interactive(root: Path) -> int:
         if move_files:
             print(f"  {str(run.root)!r}")
     question = "위 실행을 정리할까요?"
-    if not bulk and choices[0].snapshot.header["lifecycle"] not in FINISHED:
+    if mode == "one" and choices[0].snapshot.header["lifecycle"] not in FINISHED:
         question = "이 세션이 종료됐고, 위 실행을 정리할까요?"
     if input(question + " [y/N] ").strip().casefold() not in ("y", "yes", "예"):
         print("취소했습니다.")
         return 0
     completed = failed = 0
     for run, move_files in actions:
-        result = clean_run(root, run, bulk=bulk, move_files=move_files)
+        result = clean_run(root, run, mode=mode, move_files=move_files)
         print(f'{run.view["title"]} · {result.message}')
         completed += result.removed
         failed += result.failed
@@ -271,6 +278,8 @@ def interactive(root: Path) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--registry-root", type=Path, default=registry.default_root())
+    parser.add_argument("--all", action="store_true", dest="all_finished",
+                        help="preview all completed and failed runs before confirming cleanup")
     args = parser.parse_args(argv)
     if sys.platform != "darwin" or not TRASH.is_file():
         print("macOS 휴지통을 사용할 수 있는 환경에서 실행하세요.", file=sys.stderr)
@@ -279,7 +288,7 @@ def main(argv=None) -> int:
         print("정리할 항목을 확인할 수 있는 터미널에서 실행하세요.", file=sys.stderr)
         return 2
     try:
-        return interactive(args.registry_root.resolve())
+        return interactive(args.registry_root.resolve(), all_finished=args.all_finished)
     except EOFError:
         print("\n취소했습니다.")
         return 0
